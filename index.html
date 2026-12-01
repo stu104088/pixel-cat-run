@@ -46,6 +46,13 @@
                          triumph 出發；INTRO_SCENE_TRACK 是每一幕用哪一段，INTRO_MUSIC_VOLUME 是配樂音量
     TUTORIAL_SPEED       互動練習時的跑步速度；練習的每一步寫在 tutorialSteps()，遊戲說明的每一頁寫在 guidePages()
     第一次開啟會自動依序播：開場動畫 → 互動練習 → 遊戲說明（都可以跳過），之後可以在「設定」重看
+  ◆ 雲端存檔（綁定 Google 帳號：「設定」→「雲端存檔」）
+    CLOUD_CONFIG         Firebase 專案 pixel-cat-run 的網頁設定（這些值本來就是公開的；安全靠 Firestore 的規則：
+                         每個玩家只能讀寫自己的那一份 players/{uid}）
+    CLOUD_KEYS           會備份到雲端的存檔：金幣、道具、關卡與 Boss、入場券與每日任務、角色、看過開場動畫
+                         （操作方式、按鈕位置、音樂開關每台裝置不一樣，不備份）
+    沒綁定的玩家，第一次玩完教學後會看到一次提醒（說明不綁定的風險和免責聲明）。網頁版用 Google 的彈出視窗登入；
+    iPhone App 裡由 App 原生登入（CloudBridge.swift），再透過 window.webkit.messageHandlers.cloud 傳給這裡
     MAX_DPR              devicePixelRatio 上限（省效能）
     MAX_DT               單一影格最長時間差（切換分頁回來時避免瞬移）
     SMOOTH_FRAMES        平滑時間差時參考最近幾幀（0 = 不平滑，直接用瀏覽器給的時間）
@@ -3114,7 +3121,7 @@ function controlAt(x, y) {
 
 // 有沒有開著任何面板
 function anyPanelOpen() {
-  return pickerOpen || shopOpen || levelPanelOpen || dailyOpen || settingsOpen;
+  return pickerOpen || shopOpen || levelPanelOpen || dailyOpen || settingsOpen || cloud.open;
 }
 
 // 畫面上要不要顯示跳、蹲按鈕（操作方式是「按鈕」、而且沒有開著面板時）
@@ -3198,9 +3205,9 @@ function editPointerStart(id, x, y) {
   }
 }
 
-// 設定面板的版面：操作方式、按鈕大小、按鈕位置、開場動畫、遊戲教學五列
+// 設定面板的版面：操作方式、按鈕大小、按鈕位置、開場動畫、遊戲教學、雲端存檔六列
 function settingsLayout() {
-  return panelLayout(5, 46, 330);
+  return panelLayout(6, 46, 330);
 }
 
 // 設定面板每一列右邊可以點的選項 { row, id, value, label, x, y, w, h, on }（on 是目前選中的）
@@ -3211,7 +3218,8 @@ function settingsChips() {
     CONTROL_SIZES.map(function (sz, i) { return ['size', i, sz[0]]; }),
     [['edit', 0, '拖曳調整'], ['reset', 0, '恢復預設']],
     [['intro', 0, '重看']],
-    [['practice', 0, '練習'], ['guide', 0, '說明']]
+    [['practice', 0, '練習'], ['guide', 0, '說明']],
+    [['cloud', 0, cloud.user ? '管理' : '綁定']]
   ];
   for (let r = 0; r < rows.length; r++) {
     const x0 = panel.x + panel.pad + (r % panel.cols) * panel.colW;
@@ -3230,6 +3238,11 @@ function settingsChips() {
 
 // 點了設定面板裡的選項
 function applySetting(c) {
+  if (c.id === 'cloud') { // 雲端存檔：打開綁定／管理的畫面
+    settingsOpen = false;
+    openCloudPanel(false);
+    return;
+  }
   if (c.id === 'intro' || c.id === 'practice' || c.id === 'guide') { // 重看開場動畫、再練習一次、看遊戲說明
     settingsOpen = false;
     if (c.id === 'intro') startCutscene(false);
@@ -5567,7 +5580,8 @@ function drawSettingsPanel() {
     ['按鈕大小', '用按鈕操作時，按鈕有多大'],
     ['按鈕位置', '把跳、蹲按鈕拖到順手的地方'],
     ['開場動畫', '再看一次動物們的故事'],
-    ['遊戲教學', '再練習一次動作，或看各種玩法的說明']
+    ['遊戲教學', '再練習一次動作，或看各種玩法的說明'],
+    ['雲端存檔', cloudSettingText(), cloud.user ? COLOR_HUD_DIM : '#d93b40']
   ];
   const chips = settingsChips(), noteOn = settingsNote && performance.now() < settingsNote.until;
   for (let r = 0; r < rows.length; r++) {
@@ -5576,7 +5590,7 @@ function drawSettingsPanel() {
     const left = Math.min.apply(null, chips.filter(function (c) { return c.row === r; }).map(function (c) { return c.x; }));
     drawTextFit(rows[r][0], x0 + 12, y0 + 13, 12, left - x0 - 18, COLOR_INK, 'left', FONT_UI);
     const sub = noteOn && settingsNote.row === r ? settingsNote.text : rows[r][1];
-    drawTextFit(sub, x0 + 12, y0 + 28, 9.5, left - x0 - 18, noteOn && settingsNote.row === r ? COLOR_INK : COLOR_HUD_DIM, 'left', FONT_UI);
+    drawTextFit(sub, x0 + 12, y0 + 28, 9.5, left - x0 - 18, noteOn && settingsNote.row === r ? COLOR_INK : (rows[r][2] || COLOR_HUD_DIM), 'left', FONT_UI);
   }
   for (let i = 0; i < chips.length; i++) {
     const c = chips[i];
@@ -6843,6 +6857,491 @@ function drawGuide() {
   for (let i = 0; i < pages.length; i++) fillBox(L.x + L.w / 2 - pages.length * 6 + i * 12, L.y + L.h - 25, 7, 7, i === guide.page ? COLOR_INK : '#d8d2c4');
 }
 
+/* ------------------------------ 雲端存檔（綁定 Google 帳號） ------------------------------ */
+// 綁定 Google 帳號後，進度會自動備份到 Firebase 的雲端資料庫，換裝置用同一個 Google 帳號登入就能接著玩。
+// 網頁版用 Firebase 的網頁登入（Google 彈出視窗）；iPhone App 裡 Google 不允許在內嵌網頁登入，
+// 改由 App 原生登入，再透過 window.webkit.messageHandlers.cloud 和這裡溝通（CloudBridge.swift）。
+// 雲端每個玩家一份文件 players/{uid}：save（存檔的 JSON 字串）、rev（第幾版，每次上傳 +1）、updatedAt、device。
+// 同步規則：這台裝置記得上次同步到雲端的第幾版（rev）和當時存檔的指紋（snap）——
+//   雲端沒變、這裡有變 → 上傳；雲端變了、這裡沒變 → 下載蓋過來；
+//   兩邊都變了，或第一次在這台裝置綁定這個帳號 → 合併（每一項取比較好的）再上傳
+const CLOUD_CONFIG = {
+  apiKey: 'AIzaSyBjeysFPFOMW7mW0cxPIrg59j79f2ShQLQ',
+  authDomain: 'pixel-cat-run.firebaseapp.com',
+  projectId: 'pixel-cat-run',
+  appId: '1:716831763149:web:0a81cb24033f9500cd1784'
+};
+const CLOUD_SDK = 'https://www.gstatic.com/firebasejs/10.14.1/'; // Firebase 網頁登入的程式（只在要用時才下載）
+const CLOUD_DOC_URL = 'https://firestore.googleapis.com/v1/projects/pixel-cat-run/databases/(default)/documents/players/';
+const CLOUD_KEYS = [COINS_STORAGE_KEY, ITEMS_STORAGE_KEY, LEVEL_STORAGE_KEY, TICKETS_STORAGE_KEY, STORAGE_KEY, INTRO_STORAGE_KEY];
+const CLOUD_WIPE_KEYS = [COINS_STORAGE_KEY, ITEMS_STORAGE_KEY, LEVEL_STORAGE_KEY, TICKETS_STORAGE_KEY, STORAGE_KEY]; // 登出時從這台裝置清掉的
+const CLOUD_META_KEY = 'pixelRunnerCloud';    // 這台裝置綁定的帳號、上次同步的版本與指紋
+const CLOUD_ASK_KEY = 'pixelRunnerCloudAsk';  // 綁定提醒看過了沒（只自動跳出一次）
+const CLOUD_PUSH_GAP = 8000;                  // 進度有變動時，最快幾毫秒上傳一次
+
+const cloud = { provider: null, user: null, busy: false, error: '', msg: '', lastSync: 0, lastTry: 0,
+                needLogin: false, open: false, reminder: false, view: 'main', webReady: null, webLoaded: false };
+
+// 做一個帶代碼的錯誤（顯示給玩家看的文字在 cloudErrText）
+function cloudErr(code) {
+  const e = new Error(code);
+  e.code = code;
+  return e;
+}
+
+// 錯誤 → 給玩家看的說明
+function cloudErrText(e) {
+  const code = (e && (e.code || e.message)) || '';
+  if (/popup-closed|cancelled-popup|cancelled/.test(code)) return '登入視窗關掉了，還沒有綁定。';
+  if (/popup-blocked/.test(code)) return '瀏覽器擋住了登入視窗：請允許這個網站開啟彈出式視窗，再按一次。';
+  if (/network|Failed to fetch|Load failed/.test(code)) return '連不上網路，請確認網路後再試一次。';
+  if (/unauthorized-domain/.test(code)) return '這個網址還不能用 Google 登入。';
+  if (/loading/.test(code)) return '登入功能還在準備中，請再按一次。';
+  if (/login|http401|http403/.test(code)) return '登入已經過期，請重新登入。';
+  return '發生錯誤（' + code + '），請稍後再試。';
+}
+
+// 這台裝置是不是 iPhone App（App 會提供 cloud 這個溝通管道）
+function cloudIsNative() {
+  return !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.cloud);
+}
+
+function cloudDeviceName() {
+  if (cloudIsNative()) return 'iPhone App';
+  return /Mobi|Android|iPhone|iPad/.test(navigator.userAgent) ? '手機瀏覽器' : '電腦瀏覽器';
+}
+
+// 雲端文件的內容（Firestore 的格式）
+function cloudDocBody(save, rev) {
+  return { fields: { save: { stringValue: save }, rev: { integerValue: String(rev) },
+                     updatedAt: { timestampValue: new Date().toISOString() }, device: { stringValue: cloudDeviceName() } } };
+}
+
+// 讀到的雲端文件 → { exists, save, rev }
+function cloudParseDoc(status, text) {
+  if (status === 404) return { exists: false };
+  if (status !== 200) throw cloudErr('http' + status);
+  const f = (JSON.parse(text || '{}').fields) || {};
+  return { exists: true, save: f.save ? f.save.stringValue || '' : '', rev: f.rev ? parseInt(f.rev.integerValue, 10) || 0 : 0 };
+}
+
+/* 網頁版：Firebase 的網頁登入，存檔用 Firestore 的 REST API */
+function cloudLoadScript(src) {
+  return new Promise(function (resolve, reject) {
+    const el = document.createElement('script');
+    el.src = src;
+    el.async = true;
+    el.onload = resolve;
+    el.onerror = function () { reject(cloudErr('network')); };
+    document.head.appendChild(el);
+  });
+}
+
+// 下載 Firebase 的登入程式並等它讀回上次的登入狀態（只做一次）
+function cloudWebAuth() {
+  if (!cloud.webReady) {
+    cloud.webReady = cloudLoadScript(CLOUD_SDK + 'firebase-app-compat.js')
+      .then(function () { return cloudLoadScript(CLOUD_SDK + 'firebase-auth-compat.js'); })
+      .then(function () {
+        if (!firebase.apps.length) firebase.initializeApp(CLOUD_CONFIG);
+        const auth = firebase.auth();
+        return new Promise(function (resolve) {
+          const stop = auth.onAuthStateChanged(function () { stop(); cloud.webLoaded = true; resolve(auth); });
+        });
+      })
+      .catch(function (e) { cloud.webReady = null; throw e; });
+  }
+  return cloud.webReady;
+}
+
+function cloudUserInfo(u) {
+  return u ? { uid: u.uid, email: u.email || '', name: u.displayName || '' } : null;
+}
+
+async function cloudWebFetch(method, uid, body) {
+  const auth = await cloudWebAuth(), u = auth.currentUser;
+  if (!u || u.uid !== uid) throw cloudErr('login');
+  const token = await u.getIdToken();
+  const headers = { Authorization: 'Bearer ' + token };
+  if (body) headers['Content-Type'] = 'application/json';
+  let r;
+  try {
+    r = await fetch(CLOUD_DOC_URL + encodeURIComponent(uid), { method: method, headers: headers, body: body ? JSON.stringify(body) : undefined });
+  } catch (err) { throw cloudErr('network'); }
+  return { status: r.status, text: await r.text() };
+}
+
+const CloudWeb = {
+  status: function () { return cloudWebAuth().then(function (auth) { return cloudUserInfo(auth.currentUser); }); },
+  // 要在按鈕的 click 裡直接呼叫，瀏覽器才不會擋掉登入的彈出視窗（所以打開畫面時就先把程式下載好）
+  signIn: function () {
+    if (!cloud.webLoaded) return Promise.reject(cloudErr('loading'));
+    const p = new firebase.auth.GoogleAuthProvider();
+    p.setCustomParameters({ prompt: 'select_account' });
+    return firebase.auth().signInWithPopup(p).then(function (r) { return cloudUserInfo(r.user); });
+  },
+  signOut: function () { return cloudWebAuth().then(function (auth) { return auth.signOut(); }); },
+  get: function (uid) { return cloudWebFetch('GET', uid).then(function (r) { return cloudParseDoc(r.status, r.text); }); },
+  put: function (uid, save, rev) {
+    return cloudWebFetch('PATCH', uid, cloudDocBody(save, rev)).then(function (r) { if (r.status !== 200) throw cloudErr('http' + r.status); });
+  }
+};
+
+/* iPhone App：請 App 原生做（登入、讀寫雲端），App 做完會呼叫 window.cloudNativeReply */
+const cloudCalls = {};
+let cloudCallSeq = 0;
+function cloudNativeCall(op, args) {
+  return new Promise(function (resolve, reject) {
+    const id = ++cloudCallSeq;
+    cloudCalls[id] = { resolve: resolve, reject: reject };
+    window.webkit.messageHandlers.cloud.postMessage(Object.assign({ id: id, op: op }, args || {}));
+  });
+}
+window.cloudNativeReply = function (id, ok, result) {
+  const c = cloudCalls[id];
+  if (!c) return;
+  delete cloudCalls[id];
+  if (ok) c.resolve(result);
+  else c.reject(cloudErr((result && result.code) || 'error'));
+};
+
+const CloudNative = {
+  status: function () { return cloudNativeCall('status'); },
+  signIn: function () { return cloudNativeCall('signIn'); },
+  signOut: function () { return cloudNativeCall('signOut'); },
+  get: function (uid) { return cloudNativeCall('get', { uid: uid }).then(function (r) { return cloudParseDoc(r.status, r.body); }); },
+  put: function (uid, save, rev) {
+    return cloudNativeCall('put', { uid: uid, body: JSON.stringify(cloudDocBody(save, rev)) })
+      .then(function (r) { if (r.status !== 200) throw cloudErr('http' + r.status); });
+  }
+};
+
+/* 同步 */
+function cloudMeta() {
+  try { return JSON.parse(localStorage.getItem(CLOUD_META_KEY) || '{}') || {}; } catch (err) { return {}; }
+}
+function cloudSaveMeta(m) {
+  try { localStorage.setItem(CLOUD_META_KEY, JSON.stringify(m)); } catch (err) { /* 無法儲存就算了 */ }
+}
+function cloudAsked() {
+  try { return localStorage.getItem(CLOUD_ASK_KEY) === '1'; } catch (err) { return true; }
+}
+
+// 目前這台裝置的存檔（先把記憶體裡的金幣存好）
+function cloudSnapshot() {
+  saveWallet();
+  const data = {};
+  CLOUD_KEYS.forEach(function (k) {
+    try { const v = localStorage.getItem(k); if (v !== null) data[k] = v; } catch (err) { /* 讀不到就不帶 */ }
+  });
+  return JSON.stringify(data);
+}
+
+// 存檔的指紋（判斷有沒有變動用）
+function cloudHash(text) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return (h >>> 0).toString(16);
+}
+
+function cloudParseSave(text) {
+  try {
+    const d = JSON.parse(text || '{}');
+    return d && typeof d === 'object' ? d : {};
+  } catch (err) { return {}; }
+}
+
+// 用雲端的存檔蓋過這台裝置的
+function cloudWriteLocal(data) {
+  CLOUD_KEYS.forEach(function (k) {
+    if (typeof data[k] === 'string') { try { localStorage.setItem(k, data[k]); } catch (err) { /* 無法儲存就算了 */ } }
+  });
+}
+
+// 存檔換了之後，重新讀進遊戲（金幣、道具、關卡、入場券、角色），回到待機畫面
+function cloudApplyToGame() {
+  loadCharacter();
+  loadWallet();
+  loadProgress();
+  loadTickets();
+  resetToIdle();
+  if (mode !== 'endless') setStageTheme();
+  ticketNote = { text: '已經和雲端的進度同步好了！', until: performance.now() + 4000 };
+}
+
+// 現在可以換存檔嗎（不在遊玩、開場動畫、練習、調整按鈕中）
+function cloudCanApply() {
+  return state !== 'running' && !cutscene && !tutorial && !layoutEdit;
+}
+
+// 和雲端同步一次；回傳有沒有成功
+async function cloudSync(why) {
+  if (!cloud.user || cloud.busy || !cloudCanApply()) return false;
+  cloud.busy = true;
+  cloud.lastTry = performance.now();
+  cloudRender();
+  try {
+    const uid = cloud.user.uid, remote = await cloud.provider.get(uid);
+    if (!cloud.user || cloud.user.uid !== uid || !cloudCanApply()) return false; // 等的時候登出了或開始玩了：下次再同步
+    const meta = cloudMeta(), same = meta.uid === uid && typeof meta.rev === 'number';
+    let local = cloudSnapshot(), push = false, changed = false, rev = same ? meta.rev : 0;
+    const dirty = !same || cloudHash(local) !== meta.snap;
+    if (!remote.exists) {                       // 雲端還沒有：上傳
+      push = true;
+      rev += 1;
+    } else if (!same || remote.rev < meta.rev) { // 第一次在這台裝置綁定這個帳號：兩邊合併
+      mergeSaveData(cloudParseSave(remote.save));
+      changed = push = true;
+      rev = remote.rev + 1;
+    } else if (remote.rev === meta.rev) {       // 雲端沒變：這裡有變才上傳
+      if (dirty) { push = true; rev = remote.rev + 1; }
+    } else if (dirty) {                         // 兩邊都有新進度：合併
+      mergeSaveData(cloudParseSave(remote.save));
+      changed = push = true;
+      rev = remote.rev + 1;
+    } else {                                    // 別的裝置玩過、這裡沒動：用雲端的
+      cloudWriteLocal(cloudParseSave(remote.save));
+      changed = true;
+      rev = remote.rev;
+    }
+    if (changed) {
+      cloudApplyToGame();
+      local = cloudSnapshot();
+    }
+    if (push) await cloud.provider.put(uid, local, rev);
+    cloudSaveMeta({ uid: uid, email: cloud.user.email, name: cloud.user.name, rev: rev, snap: cloudHash(local) });
+    cloud.lastSync = Date.now();
+    cloud.error = '';
+    cloud.needLogin = false;
+    return true;
+  } catch (e) {
+    cloud.error = cloudErrText(e);
+    if (/login|http401|http403/.test(e && e.code)) cloud.needLogin = true;
+    return false;
+  } finally {
+    cloud.busy = false;
+    cloudRender();
+  }
+}
+
+// 每 4 秒：進度有變就上傳；還沒綁定的人在待機畫面跳出一次綁定提醒
+function cloudTick() {
+  if (document.hidden || !cloudCanApply()) return;
+  if (cloud.user && !cloud.busy && performance.now() - cloud.lastTry > CLOUD_PUSH_GAP &&
+      cloudHash(cloudSnapshot()) !== cloudMeta().snap) cloudSync('auto');
+  if (!cloud.open && !cloud.user && !cloudMeta().uid && !cloudAsked() && !anyPanelOpen() && !guide) openCloudPanel(true);
+}
+
+// 啟動時：建好畫面；綁定過就在背景登入、同步
+function cloudInit() {
+  cloud.provider = cloudIsNative() ? CloudNative : CloudWeb;
+  cloudBuildPanel();
+  if (cloudMeta().uid) {
+    cloud.provider.status().then(function (u) {
+      if (u && u.uid === cloudMeta().uid) {
+        cloud.user = u;
+        cloudSync('start');
+      } else {
+        cloud.needLogin = true;
+      }
+      cloudRender();
+    }).catch(function () { cloud.error = '連不上網路，暫時沒辦法同步'; });
+  }
+  setInterval(cloudTick, 4000);
+  document.addEventListener('visibilitychange', function () { if (cloud.user) cloudSync(document.hidden ? 'hidden' : 'resume'); });
+}
+
+// 設定面板上「雲端存檔」那一列的說明
+function cloudSettingText() {
+  if (cloud.user) return '已綁定 ' + (cloud.user.email || cloud.user.name || 'Google 帳號') + '，會自動備份';
+  if (cloud.needLogin) return '登入過期了，請重新登入';
+  return '還沒綁定：換裝置或清除資料時，進度會不見';
+}
+
+/* 綁定／管理的畫面（一般的網頁元素，蓋在遊戲上面） */
+function cloudBuildPanel() {
+  const style = document.createElement('style');
+  style.textContent = [
+    '#cloud-panel { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; box-sizing: border-box;',
+    '  padding: max(12px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(12px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));',
+    '  background: rgba(29, 22, 40, 0.6); touch-action: pan-y; }',
+    '#cloud-panel[hidden] { display: none; }',
+    '.cloud-card { width: 100%; max-width: 400px; max-height: 100%; overflow-y: auto; -webkit-overflow-scrolling: touch; box-sizing: border-box;',
+    '  padding: 14px 18px 16px; background: #fffaf0; color: #3d3552; border: 3px solid #3d3552; box-shadow: 6px 6px 0 #3d3552;',
+    '  font: 14px/1.6 "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif; -webkit-user-select: text; user-select: text; }',
+    '.cloud-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }',
+    '.cloud-head b { font-size: 19px; }',
+    '.cloud-x { border: 0; background: none; color: #3d3552; font: 700 18px/1 system-ui, sans-serif; padding: 6px 8px; cursor: pointer; }',
+    '.cloud-card p { margin: 0 0 10px; }',
+    '.cloud-lead { font-size: 15px; }',
+    '.cloud-warn { background: #fff0e8; border: 2px solid #d93b40; padding: 8px 10px; margin: 0 0 10px; }',
+    '.cloud-warn b { color: #c22e33; }',
+    '.cloud-warn ul { margin: 4px 0 0; padding-left: 20px; }',
+    '.cloud-warn li { margin: 2px 0; }',
+    '.cloud-acct { background: #fff; border: 2px solid #3d3552; padding: 6px 10px; font-weight: 700; word-break: break-all; }',
+    '.cloud-acct small { display: block; font-weight: 400; color: #6b6485; }',
+    '.cloud-ok { color: #2f8a4c; font-weight: 700; }',
+    '.cloud-state { color: #6b6485; font-size: 13px; }',
+    '.cloud-msg { background: #fff6dc; border: 2px dashed #3d3552; padding: 6px 10px; font-weight: 700; }',
+    '.cloud-btn { display: block; width: 100%; margin: 0 0 8px; padding: 11px 10px; border: 3px solid #3d3552; font: 700 16px "PingFang TC", "Noto Sans TC", system-ui, sans-serif; cursor: pointer; }',
+    '.cloud-btn.main { background: #3d3552; color: #fffaf0; box-shadow: 3px 3px 0 #a79fb8; }',
+    '.cloud-btn.danger { background: #d93b40; color: #fff; }',
+    '.cloud-btn.sub { background: #fff; color: #3d3552; font-size: 14px; padding: 8px 10px; }',
+    '.cloud-btn:disabled { opacity: 0.55; cursor: default; }',
+    '.cloud-btn:focus-visible, .cloud-x:focus-visible { outline: 3px solid #8a3ffc; outline-offset: 2px; }',
+    '.cloud-g { display: inline-block; width: 22px; height: 22px; margin-right: 8px; border-radius: 50%; background: #fff; color: #4285f4;',
+    '  font: 800 15px/22px Arial, sans-serif; vertical-align: -3px; }',
+    '.cloud-fine { font-size: 12px; color: #6b6485; line-height: 1.5; border-top: 1px dashed #a79fb8; padding-top: 8px; }'
+  ].join('\n');
+  document.head.appendChild(style);
+  const box = document.createElement('div');
+  box.id = 'cloud-panel';
+  box.hidden = true;
+  box.innerHTML = '<div class="cloud-card" role="dialog" aria-modal="true" aria-labelledby="cloud-title">' +
+    '<div class="cloud-head"><b id="cloud-title">雲端存檔</b><button type="button" class="cloud-x" data-act="close" aria-label="關閉">✕</button></div>' +
+    '<div class="cloud-body"></div></div>';
+  document.body.appendChild(box);
+  box.addEventListener('click', function (e) {
+    const b = e.target.closest('[data-act]');
+    if (b) cloudAction(b.getAttribute('data-act'));
+    else if (e.target === box) closeCloudPanel();
+  });
+  // 畫面開著時，鍵盤不要控制後面的遊戲（Esc 關閉）
+  window.addEventListener('keydown', function (e) {
+    if (!cloud.open) return;
+    e.stopImmediatePropagation();
+    if (e.code === 'Escape') closeCloudPanel();
+  }, true);
+}
+
+function cloudEsc(t) {
+  return String(t).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; });
+}
+
+// 上次同步是多久以前
+function cloudSyncText() {
+  if (cloud.busy) return '同步中…';
+  if (cloud.error) return '⚠ ' + cloud.error;
+  if (!cloud.lastSync) return '還沒同步';
+  const s = Math.round((Date.now() - cloud.lastSync) / 1000);
+  return '上次同步：' + (s < 60 ? '剛剛' : s < 3600 ? Math.floor(s / 60) + ' 分鐘前' : Math.floor(s / 3600) + ' 小時前');
+}
+
+// 依目前狀態畫出畫面內容：還沒綁定（風險說明、免責聲明）／已綁定（帳號、同步）／確認登出
+function cloudRender() {
+  const box = document.getElementById('cloud-panel');
+  if (!box || box.hidden) return;
+  const u = cloud.user, msg = cloud.msg ? '<p class="cloud-msg" role="status">' + cloudEsc(cloud.msg) + '</p>' : '';
+  let h = '';
+  if (u && cloud.view === 'logout') {
+    h = '<p class="cloud-lead"><b>確定要登出嗎？</b></p>' +
+        '<p>登出前會先把最新的進度存到雲端，然後<b>清除這台裝置上的進度</b>。雲端的備份還在，下次用同一個 Google 帳號登入就會回來。</p>' + msg +
+        '<button type="button" class="cloud-btn danger" data-act="logout-yes"' + (cloud.busy ? ' disabled' : '') + '>確定登出</button>' +
+        '<button type="button" class="cloud-btn sub" data-act="back">取消</button>';
+  } else if (u) {
+    h = '<p class="cloud-ok">✓ 已經綁定 Google 帳號</p>' +
+        '<p class="cloud-acct">' + cloudEsc(u.name || 'Google 帳號') + '<small>' + cloudEsc(u.email) + '</small></p>' +
+        '<p>進度會自動備份到雲端。換手機、換電腦時，用這個 Google 帳號登入就能接著玩。</p>' +
+        '<p class="cloud-state">' + cloudEsc(cloudSyncText()) + '</p>' + msg +
+        '<button type="button" class="cloud-btn main" data-act="sync"' + (cloud.busy ? ' disabled' : '') + '>' + (cloud.busy ? '同步中…' : '立即同步') + '</button>' +
+        '<button type="button" class="cloud-btn sub" data-act="logout">登出</button>' +
+        '<p class="cloud-fine">登出後，這台裝置上的進度會清除；雲端的備份還在，下次登入就會回來。</p>';
+  } else {
+    const ready = cloudIsNative() || cloud.webLoaded;
+    h = (cloud.needLogin ? '<p class="cloud-lead"><b>這台裝置之前綁定過，但登入已經過期了，請重新登入。</b></p>'
+                         : '<p class="cloud-lead">你的進度現在只存在<b>這台裝置</b>上。</p>') +
+        '<div class="cloud-warn"><b>⚠ 沒有綁定帳號時，以下情況進度可能永久消失、而且救不回來：</b><ul>' +
+        '<li>清除瀏覽器的資料或快取，或用無痕模式玩</li>' +
+        '<li>換手機、換電腦，或把 App 刪掉再重新安裝</li>' +
+        '<li>瀏覽器自動清除很久沒打開的網站資料（例如 iPhone 的 Safari 超過 7 天沒打開這個網站）</li></ul></div>' +
+        '<p>綁定 Google 帳號後，進度會<b>自動備份到雲端</b>；在任何手機、電腦用同一個 Google 帳號登入，就能接著玩。</p>' + msg +
+        '<button type="button" class="cloud-btn main" data-act="bind"' + (ready && !cloud.busy ? '' : ' disabled') + '>' +
+        (cloud.busy ? '登入中…' : ready ? '<span class="cloud-g">G</span>用 Google 帳號綁定' : '準備中…') + '</button>' +
+        '<button type="button" class="cloud-btn sub" data-act="later">' + (cloud.reminder ? '先不要，我了解風險' : '關閉') + '</button>' +
+        '<p class="cloud-fine">免責聲明：是否綁定由玩家自行決定。沒有綁定帳號而造成的進度遺失，本遊戲不負任何責任，也無法協助找回。' +
+        '綁定時只會用到你的 Google 帳號名稱和電子郵件，用來辨認是誰的存檔，不會用在其他地方。</p>';
+  }
+  box.querySelector('.cloud-body').innerHTML = h;
+}
+
+// 打開綁定／管理的畫面；reminder 為 true 是自動跳出的提醒
+function openCloudPanel(reminder) {
+  closeAllPanels();
+  cloud.open = true;
+  cloud.reminder = !!reminder;
+  cloud.view = 'main';
+  cloud.msg = '';
+  document.getElementById('cloud-panel').hidden = false;
+  if (!cloudIsNative() && !cloud.webLoaded) { // 網頁版：先把登入程式下載好，按下綁定時才能馬上開登入視窗
+    cloudWebAuth().then(cloudRender).catch(function () { cloud.msg = '連不上 Google，請確認網路後再打開一次。'; cloudRender(); });
+  }
+  cloudRender();
+  const first = document.querySelector('#cloud-panel [data-act="bind"], #cloud-panel [data-act="sync"]');
+  if (first && !('ontouchstart' in window)) first.focus();
+}
+
+function closeCloudPanel() {
+  if (cloud.reminder) { try { localStorage.setItem(CLOUD_ASK_KEY, '1'); } catch (err) { /* 無法儲存就算了 */ } }
+  cloud.open = false;
+  document.getElementById('cloud-panel').hidden = true;
+}
+
+function cloudAction(act) {
+  if (act === 'close' || act === 'later') closeCloudPanel();
+  else if (act === 'bind') cloudBind();
+  else if (act === 'sync') {
+    cloud.msg = '';
+    cloudSync('manual').then(function (ok) { cloud.msg = ok ? '同步好了！' : ''; cloudRender(); });
+  } else if (act === 'logout') { cloud.view = 'logout'; cloud.msg = ''; cloudRender(); }
+  else if (act === 'back') { cloud.view = 'main'; cloud.msg = ''; cloudRender(); }
+  else if (act === 'logout-yes') cloudLogout();
+}
+
+// 按下「用 Google 帳號綁定」：登入 → 第一次在這台裝置綁定就和雲端合併 → 上傳
+function cloudBind() {
+  if (cloud.busy) return;
+  cloud.msg = '';
+  let p;
+  try { p = cloud.provider.signIn(); } catch (e) { p = Promise.reject(e); }
+  cloud.busy = true;
+  cloudRender();
+  p.then(function (u) {
+    cloud.busy = false;
+    if (!u || !u.uid) throw cloudErr('cancelled');
+    cloud.user = u;
+    cloud.needLogin = false;
+    if (cloudMeta().uid !== u.uid) cloudSaveMeta({ uid: u.uid, email: u.email, name: u.name }); // 沒有 rev：同步時會兩邊合併
+    try { localStorage.setItem(CLOUD_ASK_KEY, '1'); } catch (err) { /* 無法儲存就算了 */ }
+    cloud.msg = '綁定成功，正在同步進度…';
+    return cloudSync('bind');
+  }).then(function (ok) {
+    cloud.msg = ok ? '綁定成功！進度已經備份到雲端。' : cloud.error;
+    cloudRender();
+  }).catch(function (e) {
+    cloud.busy = false;
+    cloud.msg = cloudErrText(e);
+    cloudRender();
+  });
+}
+
+// 登出：先把最新進度存到雲端（存不了就不登出），再清除這台裝置的進度、重新開始
+async function cloudLogout() {
+  while (cloud.busy) await new Promise(function (r) { setTimeout(r, 200); });
+  cloud.msg = '正在把最新進度存到雲端…';
+  cloudRender();
+  const ok = await cloudSync('logout');
+  if (!ok) {
+    cloud.msg = '沒辦法存到雲端（' + (cloud.error || '請確認網路') + '）。先不要登出，不然最近的進度會不見。';
+    cloudRender();
+    return;
+  }
+  try { await cloud.provider.signOut(); } catch (err) { /* 登出失敗也照樣清掉這台裝置的資料 */ }
+  CLOUD_WIPE_KEYS.concat([CLOUD_META_KEY]).forEach(function (k) { try { localStorage.removeItem(k); } catch (err) { /* 略過 */ } });
+  cloud.user = null;
+  loadWallet(); // 記憶體裡的金幣也清掉，重新整理時才不會又存回去
+  location.reload();
+}
+
 /* ------------------------------ 進度搬家 ------------------------------ */
 // 從舊網址（例如以前的分享連結）搬過來時，舊網站會開這個網站，並把存檔放在網址的 #import= 後面
 // （# 後面的東西不會傳到伺服器）。這裡讀出來，和這個網站原本的進度合併：每一項取比較好的那份，
@@ -6860,6 +7359,12 @@ function importSaveFromLink() {
     if (!box || box.v !== 1 || !box.data || typeof box.data !== 'object') return false;
     data = box.data;
   } catch (err) { return false; } // 資料壞掉就當作沒有
+  return mergeSaveData(data);
+}
+
+// 把另一份存檔 data（儲存鍵 → 存的字串）合併進這台裝置的存檔：每一項取比較好的那份，所以重複合併也不會變多。
+// 從舊網址搬家、雲端存檔第一次在這台裝置綁定、或雲端和這裡都有新進度時用
+function mergeSaveData(data) {
   const get = function (k) { try { return localStorage.getItem(k); } catch (err) { return null; } };
   const put = function (k, v) { try { localStorage.setItem(k, v); } catch (err) { /* 無法儲存就算了 */ } };
   const parse = function (v) { try { const o = JSON.parse(v); return o && typeof o === 'object' ? o : null; } catch (err) { return null; } };
@@ -6907,6 +7412,7 @@ function importSaveFromLink() {
   [STORAGE_KEY, MUSIC_STORAGE_KEY, CONTROLS_STORAGE_KEY].forEach(function (k) {
     if (raw(k) !== null && get(k) === null) put(k, raw(k));
   });
+  if (raw(INTRO_STORAGE_KEY) === '1') put(INTRO_STORAGE_KEY, '1'); // 在別的裝置看過開場動畫，這裡就不再自動播
   return true;
 }
 
@@ -6933,6 +7439,7 @@ function init() {
   resize();
   bindEvents();
   if (!introSeen()) startCutscene(true); // 第一次開啟：先看開場動畫，接著練習和遊戲說明
+  cloudInit(); // 雲端存檔：綁定過就在背景登入、同步
   requestAnimationFrame(function (now) {
     lastTime = now;
     frame(now);
