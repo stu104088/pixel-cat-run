@@ -46,6 +46,15 @@
                          triumph 出發；INTRO_SCENE_TRACK 是每一幕用哪一段，INTRO_MUSIC_VOLUME 是配樂音量
     TUTORIAL_SPEED       互動練習時的跑步速度；練習的每一步寫在 tutorialSteps()，遊戲說明的每一頁寫在 guidePages()
     第一次開啟會自動依序播：開場動畫 → 互動練習 → 遊戲說明（都可以跳過），之後可以在「設定」重看
+  ◆ 公告（不在遊玩時，畫面角落的「公告」按鈕，或按 N）：目前只有「重要通知」一個分頁
+  ◆ 系統維護與重要通知
+    MAINT                每週定期維護：weekday 星期幾（0 是星期日）、hour／minute 幾點開始、minutes 維護多久、
+                         warnMinutes 提前幾分鐘提醒、tz 時區（台灣 8）。維護中畫面顯示「系統維護中」和倒數，
+                         不能開始遊戲、雲端存檔暫停；維護開始時正在玩的那一局可以玩完；結束後網頁版自動重新載入
+    MAINT_SKIP           某一週不維護：把那天的日期（'YYYY-MM-DD'，台灣時間）加進來
+                         維護期間自己要測試新版：網址後面加 ?staff 就不會被擋住
+    NEWS_NOTICES         公告的「重要通知」：id（不能重複，加新的一則玩家會看到紅點、下次打開自動跳出公告）、
+                         title、text、points（條列）；maint 為 true 的那一則會顯示下次維護的時間
   ◆ 雲端存檔（綁定 Google 帳號：「設定」→「雲端存檔」）
     CLOUD_CONFIG         Firebase 專案 pixel-cat-run 的網頁設定（這些值本來就是公開的；安全靠 Firestore 的規則：
                          每個玩家只能讀寫自己的那一份 players/{uid}）
@@ -3121,7 +3130,7 @@ function controlAt(x, y) {
 
 // 有沒有開著任何面板
 function anyPanelOpen() {
-  return pickerOpen || shopOpen || levelPanelOpen || dailyOpen || settingsOpen || cloud.open;
+  return pickerOpen || shopOpen || levelPanelOpen || dailyOpen || settingsOpen || cloud.open || !!news;
 }
 
 // 畫面上要不要顯示跳、蹲按鈕（操作方式是「按鈕」、而且沒有開著面板時）
@@ -3159,6 +3168,7 @@ function pointerStart(id, clientX, clientY) {
 // 手指或滑鼠移動：只有拖曳按鈕時要處理（按鈕跟著手指走）
 function pointerMove(id, clientX, clientY) {
   const p = pointers[id];
+  if (p && p.kind === 'news') { newsPointerMove(p, clientY / viewScale); return; }
   if (!p || p.kind !== 'drag') return;
   controls[p.k] = [clamp01((clientX / viewScale + p.ox) / viewW), clamp01((clientY / viewScale + p.oy) / viewH)];
 }
@@ -3168,6 +3178,7 @@ function pointerEnd(id) {
   const p = pointers[id];
   delete pointers[id];
   if (!p) return;
+  if (p.kind === 'news') { newsPointerEnd(p); return; }
   if (p.kind === 'duck' && !Object.keys(pointers).some(function (i) { return pointers[i].kind === 'duck'; })) onDuck(false);
   if (p.kind === 'drag') {
     const b = controlButton(p.k); // 存成畫面上實際的位置（拖到螢幕外的會被拉回來）
@@ -3387,6 +3398,10 @@ function onPointerDown(clientX, clientY) {
     return true;
   }
   if (state !== 'running') {
+    if (newsButtonVisible()) { // 「公告」按鈕
+      const nb = newsButtonRect();
+      if (x >= nb.x - 4 && x <= nb.x + nb.w + 4 && y >= nb.y - 4 && y <= nb.y + nb.h + 4) { openNews(false); return true; }
+    }
     const tab = modeTabAt(x, y);
     if (tab) {
       setMode(tab);
@@ -3409,6 +3424,7 @@ function onPointerDown(clientX, clientY) {
 // 不在遊玩中時：左右鍵 = 換角色，C = 角色面板，S = 商店，T = 切換模式，L = 選關（關卡模式、Boss 戰），D = 每日任務
 function handleKeyDown(e) {
   unlockAudio();
+  if (maintBlocks()) return; // 系統維護中：不能操作
   if (cutscene) { // 開場動畫：Esc 跳過，空白鍵／Enter／→ 下一幕
     e.preventDefault();
     if (!e.repeat) {
@@ -3424,6 +3440,13 @@ function handleKeyDown(e) {
       else if (e.code === 'ArrowRight' || e.code === 'Enter' || e.code === 'Space') guideGo(1);
       else if (e.code === 'Escape') guide = null;
     }
+    return;
+  }
+  if (news) { // 公告：↑ ↓ 捲動，Esc／Enter／空白鍵關閉
+    e.preventDefault();
+    if (e.code === 'ArrowUp' || e.code === 'ArrowDown') { news.scroll += e.code === 'ArrowUp' ? -48 : 48; news.vel = 0; }
+    else if (e.code === 'PageUp' || e.code === 'PageDown') { news.scroll += (e.code === 'PageUp' ? -1 : 1) * newsLayout().content.h * 0.85; news.vel = 0; }
+    else if (!e.repeat && (e.code === 'Escape' || e.code === 'Enter' || e.code === 'Space' || e.code === 'KeyN')) closeNews();
     return;
   }
   if (tutorial && e.code === 'Escape') { // 練習：Esc 跳過
@@ -3482,6 +3505,7 @@ function handleKeyDown(e) {
     if (e.code === 'KeyS') { e.preventDefault(); shopOpen = true; shopNote = null; return; }
     if (e.code === 'KeyC') { e.preventDefault(); pickerOpen = true; return; }
     if (e.code === 'KeyD') { e.preventDefault(); dailyOpen = true; ensureDaily(); return; }
+    if (e.code === 'KeyN' && !cutscene && !guide && !tutorial) { e.preventDefault(); openNews(false); return; }
     if (e.code === 'KeyT') { e.preventDefault(); setMode(mode === 'endless' ? 'level' : mode === 'level' ? 'boss' : 'endless'); return; }
     if (e.code === 'KeyL' && mode !== 'endless') {
       e.preventDefault();
@@ -3517,8 +3541,13 @@ let touchDucking = false;  // 該手指是否已觸發蹲下
 // 用手勢操作時照以前的方式：點到選單就處理選單，否則當作一次「按下」（跳），之後往下滑就蹲
 function handleTouchStart(e) {
   e.preventDefault();
+  if (maintBlocks()) { unlockAudio(); return; } // 系統維護中：不能操作
   for (let i = 0; i < e.changedTouches.length; i++) {
     const t = e.changedTouches[i];
+    if (news) { // 公告開著：點按鈕、上下滑動捲動
+      newsPointerStart(t.identifier, t.clientX, t.clientY);
+      continue;
+    }
     if (layoutEdit || controls.mode === 'buttons') {
       pointerStart(t.identifier, t.clientX, t.clientY);
       continue;
@@ -3571,7 +3600,9 @@ function handleTouchEnd(e) {
 function handleMouseDown(e) {
   if (e.button !== 0) return;
   e.preventDefault();
-  if (layoutEdit || controls.mode === 'buttons') pointerStart('mouse', e.clientX, e.clientY);
+  if (maintBlocks()) { unlockAudio(); return; } // 系統維護中：不能操作
+  if (news) newsPointerStart('mouse', e.clientX, e.clientY); // 公告開著：點按鈕、拖曳捲動
+  else if (layoutEdit || controls.mode === 'buttons') pointerStart('mouse', e.clientX, e.clientY);
   else onPointerDown(e.clientX, e.clientY);
 }
 
@@ -3604,6 +3635,7 @@ function bindEvents() {
   canvas.addEventListener('touchend', handleTouchEnd, { passive: false });
   canvas.addEventListener('touchcancel', handleTouchEnd, { passive: false });
   canvas.addEventListener('mousedown', handleMouseDown);
+  canvas.addEventListener('wheel', handleWheel, { passive: false }); // 滑鼠滾輪、觸控板捲動公告
   // 禁止長按選單、文字選取與 iOS 的雙指縮放手勢
   document.addEventListener('contextmenu', function (e) { e.preventDefault(); });
   document.addEventListener('selectstart', function (e) { e.preventDefault(); });
@@ -5714,14 +5746,18 @@ function draw() {
   }
   drawControls();
   drawOverlay();
+  drawMaintWarning();
+  drawNewsButton();
   drawPickerPanel();
   drawShopPanel();
   drawLevelPanel();
   drawDailyPanel();
   drawSettingsPanel();
+  drawNews();
   drawTutorial();
   drawGuide();
   drawCutscene();
+  drawMaint();
 }
 
 /* ------------------------------ 主迴圈 ------------------------------ */
@@ -5770,6 +5806,7 @@ function smoothDt(rawMs) {
 function frame(now) {
   const dt = smoothDt(now - lastTime);
   lastTime = now;
+  maintCheck(); // 系統維護：進入時擋住遊戲，結束時恢復
   update(dt);
   updateAmbient(dt);
   draw();
@@ -5805,6 +5842,7 @@ function closeAllPanels() {
   dailyOpen = false;
   settingsOpen = false;
   layoutEdit = false;
+  news = null;
 }
 
 // 開始播開場動畫；firstRun 為 true 時，播完接著練習和遊戲說明
@@ -6857,6 +6895,534 @@ function drawGuide() {
   for (let i = 0; i < pages.length; i++) fillBox(L.x + L.w / 2 - pages.length * 6 + i * 12, L.y + L.h - 25, 7, 7, i === guide.page ? COLOR_INK : '#d8d2c4');
 }
 
+/* ------------------------------ 公告（重要通知） ------------------------------ */
+// 不在遊玩時，畫面角落的「公告」按鈕（或按 N）；目前只有「重要通知」一個分頁，內容寫在 NEWS_NOTICES
+const NEWS_ICON = [ // 公告按鈕上的大聲公（11×9）
+  '.......kk..',
+  '.....kkyk..',
+  '...kkyyyk.r',
+  'kkkkyyyyk..',
+  'kyykyyyyk.r',
+  'kkkkyyyyk..',
+  '...kkyyyk.r',
+  '.....kkyk..',
+  '.......kk..'
+];
+const NEWS_ICON_PALETTE = { k: COLOR_INK, y: '#ffd23f', r: '#e5484d' };
+
+let news = null; // 打開中的公告 { tab, scroll, vel, prevNotice, cache, last }
+
+// 有沒有還沒看過的公告（「公告」按鈕的紅點）
+function newsUnread() {
+  return noticeUnread();
+}
+
+// 打開公告（auto：有新的重要通知時自動跳出）
+function openNews(auto) {
+  closeAllPanels();
+  news = { tab: 'notice', scroll: 0, vel: 0, prevNotice: noticeSeenList(), cache: null, last: 0 };
+  markNoticesSeen();
+}
+
+function closeNews() {
+  news = null;
+}
+
+// 公告面板的版面：標題列、分頁、可以捲動的內容區、底下的「知道了」
+function newsLayout() {
+  const availW = viewW - safeLeft - safeRight - 16, availH = viewH - safeTop - safeBottom - 16;
+  const w = Math.min(availW, 460), h = Math.min(availH, 600);
+  const x = safeLeft + (viewW - safeLeft - safeRight - w) / 2;
+  const y = Math.max(safeTop + 8, safeTop + (viewH - safeTop - safeBottom - h) / 2);
+  const tabW = Math.min(120, (w - 40) / 3);
+  return {
+    x: x, y: y, w: w, h: h,
+    tabs: [{ id: 'notice', label: '重要通知', x: x + 14, y: y + 42, w: tabW, h: 28 }],
+    close: { x: x + w - 34, y: y + 8, w: 26, h: 24 },
+    ok: { x: x + w / 2 - 60, y: y + h - 40, w: 120, h: 30 },
+    content: { x: x + 12, y: y + 80, w: w - 24, h: h - 80 - 48 }
+  };
+}
+
+// 內容區的排版（寬度沒變就用上次排好的）
+function newsBlocks(cw) {
+  const key = news.tab + '|' + Math.round(cw);
+  if (news.cache && news.cache.key === key) return news.cache;
+  const nb = noticeBlocks(cw);
+  news.cache = { key: key, blocks: nb.blocks, total: nb.total };
+  return news.cache;
+}
+
+function newsTabFresh(id) {
+  return NEWS_NOTICES.some(noticeIsNew);
+}
+
+function newsDrawBlock(b, x, y, w) {
+  drawNewsNotice(b, x, y, w);
+}
+
+function newsEmptyText() {
+  return '現在沒有重要通知';
+}
+
+// 「公告」按鈕要不要顯示：不在遊玩中、沒有開著動畫、練習、說明、調整按鈕時
+function newsButtonVisible() {
+  return state !== 'running' && !cutscene && !tutorial && !guide && !layoutEdit && !news;
+}
+
+// 「公告」按鈕的位置：左上角；卡片擋到時（手機橫向，卡片在最上面）改放在右上角分數的下面
+function newsButtonRect() {
+  const w = 64, h = 28, L = overlayLayout();
+  const hit = function (r) { return r.x < L.cardX + L.cardW && r.x + r.w > L.cardX && r.y < L.cardY + L.cardH && r.y + r.h > L.cardY; };
+  const r = { x: safeLeft + 10, y: safeTop + 10, w: w, h: h };
+  if (!hit(r)) return r;
+  return { x: viewW - safeRight - 14 - w, y: safeTop + 40, w: w, h: h };
+}
+
+// 畫「公告」按鈕：大聲公圖示＋「公告」，有還沒看過的公告時右上角亮紅點
+function drawNewsButton() {
+  if (!newsButtonVisible()) return;
+  const r = newsButtonRect(), mid = r.y + r.h / 2;
+  fillBox(r.x, r.y, r.w, r.h, '#ffffff');
+  strokeBox(r.x, r.y, r.w, r.h, 2, COLOR_INK);
+  drawSprite(NEWS_ICON, r.x + 7, mid - 7, NEWS_ICON_PALETTE, 1.5);
+  drawText('公告', r.x + 26, mid, 13, COLOR_INK, 'left', FONT_UI);
+  if (newsUnread()) {
+    fillBox(r.x + r.w - 7, r.y - 5, 12, 12, '#ffffff');
+    fillBox(r.x + r.w - 5, r.y - 3, 8, 8, '#e5484d');
+  }
+}
+
+// 小標籤（NEW、常駐、新增、修正）：回傳寬度
+function newsTag(text, x, cy, bg, fg) {
+  ctx.font = 'bold ' + Math.round(10 * K) + 'px ' + FONT_UI;
+  const w = ctx.measureText(text).width / K + 10;
+  fillBox(x, cy - 8, w, 16, bg);
+  drawText(text, x + w / 2, cy + 0.5, 10, fg, 'center', FONT_UI);
+  return w;
+}
+
+// 畫公告面板：標題、分頁、可以捲動的內容（放開手指後會慢慢停下來）、捲軸、「知道了」
+function drawNews() {
+  if (!news) return;
+  const now = performance.now(), dt = news.last ? Math.min(0.05, (now - news.last) / 1000) : 0;
+  news.last = now;
+  const L = newsLayout(), c = L.content, cw = c.w - 10;
+  const lay = newsBlocks(cw), maxScroll = Math.max(0, lay.total - c.h);
+  if (!news.drag && news.vel) {
+    news.scroll += news.vel * dt;
+    news.vel *= Math.exp(-dt * 4);
+    if (Math.abs(news.vel) < 5) news.vel = 0;
+  }
+  if (news.scroll < 0 || news.scroll > maxScroll) news.vel = 0;
+  news.scroll = Math.max(0, Math.min(maxScroll, news.scroll));
+  withAlpha(0.55, function () { fillBox(0, 0, viewW, viewH, COLOR_INK); });
+  fillBox(L.x, L.y, L.w, L.h, COLOR_BG);
+  strokeBox(L.x, L.y, L.w, L.h, 2, COLOR_INK);
+  drawSprite(NEWS_ICON, L.x + 14, L.y + 13, NEWS_ICON_PALETTE, 1.8);
+  drawText('公告', L.x + 40, L.y + 21, 18, COLOR_INK, 'left', FONT_UI);
+  drawText('✕', L.close.x + L.close.w / 2, L.close.y + L.close.h / 2, 14, COLOR_INK, 'center', FONT_UI);
+  for (let i = 0; i < L.tabs.length; i++) {
+    const t = L.tabs[i], on = news.tab === t.id;
+    fillBox(t.x, t.y, t.w, t.h, on ? COLOR_INK : '#ffffff');
+    strokeBox(t.x, t.y, t.w, t.h, 2, COLOR_INK);
+    drawText(t.label, t.x + t.w / 2, t.y + t.h / 2, 13, on ? COLOR_BG : COLOR_INK, 'center', FONT_UI);
+    if (newsTabFresh(t.id)) fillBox(t.x + t.w - 6, t.y - 3, 8, 8, '#e5484d');
+  }
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(c.x * K, c.y * K, c.w * K, c.h * K);
+  ctx.clip();
+  for (let i = 0; i < lay.blocks.length; i++) {
+    const b = lay.blocks[i], by = c.y + b.y - news.scroll;
+    if (by > c.y + c.h || by + b.h < c.y) continue; // 看不到的不畫
+    newsDrawBlock(b, c.x, by, cw);
+  }
+  if (!lay.blocks.length) drawText(newsEmptyText(), c.x + cw / 2, c.y + 40, 13, COLOR_HUD_DIM, 'center', FONT_UI);
+  if (news.scroll < maxScroll - 2) { // 下面還有內容：底部漸漸淡掉
+    const g = ctx.createLinearGradient(0, (c.y + c.h - 26) * K, 0, (c.y + c.h) * K);
+    g.addColorStop(0, 'rgba(255, 250, 240, 0)');
+    g.addColorStop(1, 'rgba(255, 250, 240, 1)');
+    ctx.fillStyle = g;
+    ctx.fillRect(c.x * K, (c.y + c.h - 26) * K, c.w * K, 26 * K);
+  }
+  ctx.restore();
+  if (maxScroll > 0) { // 捲軸
+    const th = Math.max(26, c.h * c.h / lay.total), ty = c.y + (c.h - th) * (news.scroll / maxScroll);
+    fillBox(c.x + c.w - 4, c.y, 4, c.h, '#ece6d8');
+    fillBox(c.x + c.w - 4, ty, 4, th, COLOR_HUD_DIM);
+  }
+  fillBox(L.ok.x, L.ok.y, L.ok.w, L.ok.h, COLOR_INK);
+  drawText('知道了', L.ok.x + L.ok.w / 2, L.ok.y + L.ok.h / 2, 13, COLOR_BG, 'center', FONT_UI);
+  if (maxScroll > 0 && news.scroll < 4) drawTextFit('往上滑看更多 ▲', L.x + L.w - 14, L.ok.y + L.ok.h / 2, 10.5, (L.w - L.ok.w) / 2 - 22, COLOR_HUD_DIM, 'right', FONT_UI);
+}
+
+// 公告開著時手指（或滑鼠）按下：記住起點，拖曳就捲動、沒拖曳就當作點一下
+function newsPointerStart(id, clientX, clientY) {
+  unlockAudio();
+  const x = clientX / viewScale, y = clientY / viewScale;
+  pointers[id] = { kind: 'news', x0: x, y0: y, s0: news.scroll, moved: 0, lastY: y, lastT: performance.now(), v: 0 };
+  news.vel = 0;
+  news.drag = true;
+}
+
+// 拖曳捲動（同時算放開時的速度，讓它慢慢停下來）
+function newsPointerMove(p, y) {
+  if (!news) return;
+  const now = performance.now(), dtm = Math.max(1, now - p.lastT);
+  p.moved = Math.max(p.moved, Math.abs(y - p.y0));
+  news.scroll = p.s0 - (y - p.y0);
+  p.v = p.v * 0.6 + (-(y - p.lastY) / dtm * 1000) * 0.4;
+  p.lastY = y;
+  p.lastT = now;
+}
+
+// 放開：幾乎沒移動就當作點一下；有拖曳就用放開前的速度繼續滑一下
+function newsPointerEnd(p) {
+  if (!news) return;
+  news.drag = false;
+  if (p.moved < 8) { newsTap(p.x0, p.y0); return; }
+  if (performance.now() - p.lastT < 80) news.vel = Math.max(-2500, Math.min(2500, p.v));
+}
+
+// 滑鼠滾輪、觸控板：捲動公告
+function handleWheel(e) {
+  if (!news) return;
+  e.preventDefault();
+  news.scroll += e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? newsLayout().content.h : 1) / viewScale;
+  news.vel = 0;
+}
+
+// 點公告面板：✕、知道了、面板外面 → 關閉
+function newsTap(x, y) {
+  const L = newsLayout(), inR = function (r, pad) { return x >= r.x - pad && x <= r.x + r.w + pad && y >= r.y - pad && y <= r.y + r.h + pad; };
+  if (inR(L.close, 6) || inR(L.ok, 4) || !inR(L, 0)) closeNews();
+}
+
+/* ------------------------------ 系統維護與重要通知 ------------------------------ */
+// 每週四 08:30–11:30（台灣時間）定期維護，這段時間會新增活動、修補漏洞：
+//   維護前 30 分鐘：主畫面的卡片旁邊出現提醒
+//   維護中：畫面顯示「系統維護中」和倒數，不能開始遊戲，雲端存檔也暫停；維護開始時正在玩的那一局可以玩完
+//   維護結束：網頁版自動重新載入（拿到剛更新的版本），App 直接恢復
+// 要改時間就改 MAINT；某一週不維護，就把那天（台灣時間）的日期加進 MAINT_SKIP，例如 '2026-12-24'。
+// 維護期間自己要測試新版：網址後面加 ?staff 就不會被擋住（遊戲在玩家的裝置上跑，這只是畫面上的關閉）。
+const MAINT = { weekday: 4, hour: 8, minute: 30, minutes: 180, warnMinutes: 30, tz: 8 }; // 週四 08:30 起 180 分鐘（UTC+8）
+const MAINT_SKIP = [];                                                // 這幾天不維護（'YYYY-MM-DD'）
+const MAINT_BYPASS = /[?&]staff(=|&|$)/.test(location.search);       // 開發者測試用：不擋
+const MAINT_WEEKDAYS = '日一二三四五六';
+const maint = { locked: false, reloading: false, skew: 0 };          // locked 現在擋著；skew 測試用的時間偏移（毫秒）
+
+const MAINT_CONE = [ // 施工用的三角錐（11×9）
+  '.....k.....',
+  '....kok....',
+  '...koook...',
+  '...kwwwk...',
+  '..kwwwwwk..',
+  '..koooook..',
+  '.koooooook.',
+  'kkkkkkkkkkk',
+  'kdddddddddk'
+];
+const MAINT_CONE_PALETTE = { k: COLOR_INK, o: '#ff8f3c', w: '#ffffff', d: '#5a5170' };
+
+// 現在的時間（毫秒）
+function maintNow() {
+  return Date.now() + maint.skew;
+}
+
+function maintPad(n) {
+  return String(n).padStart(2, '0');
+}
+
+// 台灣時間的 Date（用 getUTC… 讀年月日、時分、星期）
+function maintTaipei(t) {
+  return new Date(t + MAINT.tz * 3600000);
+}
+
+// 台灣時間的「08:30」
+function maintHM(t) {
+  const d = maintTaipei(t);
+  return maintPad(d.getUTCHours()) + ':' + maintPad(d.getUTCMinutes());
+}
+
+// 台灣時間的「12/3（四）」
+function maintDay(t) {
+  const d = maintTaipei(t);
+  return (d.getUTCMonth() + 1) + '/' + d.getUTCDate() + '（' + MAINT_WEEKDAYS[d.getUTCDay()] + '）';
+}
+
+// 台灣時間的「2026-12-03」
+function maintDateKey(t) {
+  const d = maintTaipei(t);
+  return d.getUTCFullYear() + '-' + maintPad(d.getUTCMonth() + 1) + '-' + maintPad(d.getUTCDate());
+}
+
+// 這一次（還沒結束的）或下一次維護：{ start, end }（毫秒）
+function maintWindow(now) {
+  const H = 3600000, D = 24 * H, len = MAINT.minutes * 60000;
+  const local = now + MAINT.tz * H;                     // 把台灣時間當成 UTC 來算星期幾
+  const midnight = local - (((local % D) + D) % D);     // 台灣時間今天 00:00
+  const day = new Date(midnight).getUTCDay();
+  let start = midnight + ((MAINT.weekday - day + 7) % 7) * D + (MAINT.hour * 60 + MAINT.minute) * 60000 - MAINT.tz * H;
+  if (start + len <= now) start += 7 * D;               // 這週的已經結束了：下週
+  for (let i = 0; i < 60 && MAINT_SKIP.indexOf(maintDateKey(start)) >= 0; i++) start += 7 * D; // 跳過不維護的那幾週
+  return { start: start, end: start + len };
+}
+
+// 現在是不是維護時間（加了 ?staff 的不算）
+function maintActive(now) {
+  if (MAINT_BYPASS) return false;
+  if (now === undefined) now = maintNow();
+  const w = maintWindow(now);
+  return now >= w.start && now < w.end;
+}
+
+// 要不要擋住遊戲：維護中、而且不在一局裡面（正在玩的那一局可以玩完）
+function maintLocked() {
+  return state !== 'running' && maintActive();
+}
+
+// 還有多久：「25 分鐘」「2 小時 5 分」「1 天 22 小時」
+function maintLeftText(ms) {
+  const m = Math.max(1, Math.ceil(ms / 60000));
+  if (m < 60) return m + ' 分鐘';
+  const h = Math.floor(m / 60);
+  if (h < 24) return h + ' 小時' + (m % 60 ? ' ' + (m % 60) + ' 分' : '');
+  return Math.floor(h / 24) + ' 天' + (h % 24 ? ' ' + (h % 24) + ' 小時' : '');
+}
+
+// 倒數：「02:14:36」
+function maintClock(ms) {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  return maintPad(Math.floor(s / 3600)) + ':' + maintPad(Math.floor(s / 60) % 60) + ':' + maintPad(s % 60);
+}
+
+// 每週維護的時間說明（跟著 MAINT 的設定）：「每個禮拜四早上 08:30 到 11:30（台灣時間，共 180 分鐘）」
+function maintScheduleText() {
+  const s = MAINT.hour * 60 + MAINT.minute, e = (s + MAINT.minutes) % 1440;
+  const hm = function (m) { return maintPad(Math.floor(m / 60)) + ':' + maintPad(m % 60); };
+  return '每個禮拜' + MAINT_WEEKDAYS[MAINT.weekday] + (MAINT.hour < 12 ? '早上 ' : ' ') + hm(s) + ' 到 ' + hm(e) +
+         '（台灣時間，共 ' + MAINT.minutes + ' 分鐘）';
+}
+
+// 維護的狀態（公告卡片、主畫面提醒用）：phase 是 'on' 維護中、'soon' 快開始了、'later' 還早
+function maintStatus(now) {
+  const w = maintWindow(now);
+  if (MAINT_BYPASS && now >= w.start) return { phase: 'later', tag: '測試中', tagBg: COLOR_HUD_DIM, bg: '#f4efe4', text: '已略過維護（?staff）', w: w };
+  if (now >= w.start) return { phase: 'on', tag: '維護中', tagBg: '#e5484d', bg: '#ffe3e0',
+                               text: '預計 ' + maintHM(w.end) + ' 結束・還有 ' + maintLeftText(w.end - now), w: w };
+  if (w.start - now <= MAINT.warnMinutes * 60000) return { phase: 'soon', tag: '快開始了', tagBg: '#ff8f3c', bg: '#fff0dc',
+                               text: maintHM(w.start) + ' 開始・還有 ' + maintLeftText(w.start - now), w: w };
+  return { phase: 'later', tag: '下次維護', tagBg: COLOR_HUD_DIM, bg: '#f4efe4',
+           text: maintDay(w.start) + ' ' + maintHM(w.start) + '–' + maintHM(w.end) + '・還有 ' + maintLeftText(w.start - now), w: w };
+}
+
+// 重要通知（公告的第一個分頁）：id 不能重複，加一則新的玩家會看到紅點、下次打開遊戲自動跳出公告；
+// maint 為 true 的那一則，底下會顯示下次維護的時間（維護中時顯示還剩多久）
+const NEWS_NOTICES = [
+  { id: 'maint-weekly', maint: true, title: '每週' + MAINT_WEEKDAYS[MAINT.weekday] + '定期維護',
+    text: maintScheduleText() + '是系統維護時間，我們會在這段時間新增活動、修補漏洞。',
+    points: ['維護期間不能開始遊戲，雲端存檔也會暫停；時間到了就會自動恢復',
+             '維護開始時正在玩的那一局可以玩完，進度不會不見',
+             '維護前 ' + MAINT.warnMinutes + ' 分鐘，主畫面會先出現提醒'] }
+];
+const NOTICE_STORAGE_KEY = 'pixelRunnerNotice'; // 記住看過哪些重要通知
+
+// 看過的重要通知（id 的清單）；不能存東西時當作全部看過，免得每次都跳出來
+function noticeSeenList() {
+  try {
+    const v = JSON.parse(localStorage.getItem(NOTICE_STORAGE_KEY) || '[]');
+    return Array.isArray(v) ? v : [];
+  } catch (err) {
+    return NEWS_NOTICES.map(function (n) { return n.id; });
+  }
+}
+
+function markNoticesSeen() {
+  try { localStorage.setItem(NOTICE_STORAGE_KEY, JSON.stringify(NEWS_NOTICES.map(function (n) { return n.id; }))); } catch (err) { /* 無法儲存就算了 */ }
+}
+
+// 有沒有還沒看過的重要通知
+function noticeUnread() {
+  const seen = noticeSeenList();
+  return NEWS_NOTICES.some(function (n) { return seen.indexOf(n.id) < 0; });
+}
+
+// 這則通知是不是新的（公告開著時，用打開前看過的清單來判斷）
+function noticeIsNew(n) {
+  return (news && news.prevNotice ? news.prevNotice : noticeSeenList()).indexOf(n.id) < 0;
+}
+
+// 重要通知分頁的排版：每一則 { notice, lines, points, y, h }
+function noticeBlocks(cw) {
+  const blocks = [];
+  let y = 0;
+  NEWS_NOTICES.forEach(function (n) {
+    const lines = wrapText(n.text, 12, cw - 30);
+    const points = (n.points || []).map(function (t) { return wrapText(t, 12, cw - 44); });
+    let h = 12 + 20 + 6 + lines.length * 17;
+    if (points.length) h += 6 + points.reduce(function (a, l) { return a + l.length * 17 + 3; }, 0);
+    if (n.maint) h += 6 + 28;
+    h += 12;
+    blocks.push({ notice: n, lines: lines, points: points, y: y, h: h });
+    y += h + 10;
+  });
+  return { blocks: blocks, total: Math.max(0, y - 10) };
+}
+
+// 畫一則重要通知（左上角在 (x, y)）；維護的那一則底下有「下次維護／維護中」的狀態列
+function drawNewsNotice(b, x, y, w) {
+  const n = b.notice, fresh = noticeIsNew(n);
+  fillBox(x, y, w, b.h, fresh ? '#fff6dc' : '#ffffff');
+  strokeBox(x, y, w, b.h, 2, COLOR_INK);
+  fillBox(x + 2, y + 2, 6, b.h - 4, '#e5484d');
+  const tx = x + 18, ty = y + 12 + 10;
+  let titleX = tx + newsTag('重要', tx, ty, '#e5484d', '#ffffff') + 6;
+  if (fresh) titleX += newsTag('NEW', titleX, ty, COLOR_INK, COLOR_BG) + 6;
+  drawTextFit(n.title, titleX, ty, 15, x + w - 10 - titleX, COLOR_INK, 'left', FONT_UI);
+  let ly = y + 12 + 20 + 6 + 8.5;
+  for (let i = 0; i < b.lines.length; i++) {
+    drawText(b.lines[i], tx, ly, 12, COLOR_INK, 'left', FONT_UI);
+    ly += 17;
+  }
+  if (b.points.length) ly += 6;
+  for (let i = 0; i < b.points.length; i++) {
+    drawText('・', tx, ly, 12, '#e5484d', 'left', FONT_UI);
+    for (let j = 0; j < b.points[i].length; j++) {
+      drawText(b.points[i][j], tx + 14, ly, 12, COLOR_INK, 'left', FONT_UI);
+      ly += 17;
+    }
+    ly += 3;
+  }
+  if (n.maint) {
+    const st = maintStatus(maintNow()), by = y + b.h - 12 - 28, bw = x + w - 10 - tx;
+    fillBox(tx, by, bw, 28, st.bg);
+    const tagW = newsTag(st.tag, tx + 8, by + 14, st.tagBg, '#ffffff');
+    drawTextFit(st.text, tx + 8 + tagW + 8, by + 14.5, 11.5, bw - tagW - 24, COLOR_INK, 'left', FONT_UI);
+  }
+}
+
+// 主畫面的維護提醒（維護前 30 分鐘）：放在卡片上方；放不下就放在最上面「公告」和分數中間，
+// 再放不下就放卡片下方。面板、動畫會蓋過它
+function drawMaintWarning() {
+  if (state === 'running' || maint.locked) return;
+  const now = maintNow(), st = maintStatus(now);
+  if (st.phase !== 'soon') return;
+  const L = overlayLayout(), text = maintHM(st.w.start) + ' 開始系統維護・還有 ' + maintLeftText(st.w.start - now);
+  ctx.font = 'bold ' + Math.round(12 * K) + 'px ' + FONT_UI;
+  const tw = ctx.measureText(text).width / K + 24, h = 22;
+  let w = Math.min(L.cardW, tw), x = L.cardX + (L.cardW - w) / 2, y = L.cardY - h - 4;
+  if (y < safeTop + 40) {
+    const nb = newsButtonRect(), left = nb.x + nb.w + 10, right = scorePlateLeft() - 10;
+    if (L.cardY >= safeTop + 38 && nb.y < safeTop + 20 && right - left >= tw) { // 卡片在最上面那一排的下面，中間有空位
+      w = tw;
+      x = (left + right - w) / 2;
+      y = nb.y + nb.h / 2 - h / 2;
+    } else {
+      y = L.cardY + L.cardH + 4;
+    }
+  }
+  fillBox(x, y, w, h, '#e5484d');
+  strokeBox(x, y, w, h, 2, COLOR_INK);
+  drawTextFit(text, x + w / 2, y + h / 2 + 0.5, 12, w - 16, '#ffffff', 'center', FONT_UI);
+}
+
+// 施工用的黃黑斜紋
+function drawHazard(x, y, w, h) {
+  fillBox(x, y, w, h, '#ffd23f');
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x * K, y * K, w * K, h * K);
+  ctx.clip();
+  ctx.fillStyle = COLOR_INK;
+  for (let sx = x - h; sx < x + w; sx += 16) {
+    ctx.beginPath();
+    ctx.moveTo(sx * K, (y + h) * K);
+    ctx.lineTo((sx + h) * K, y * K);
+    ctx.lineTo((sx + h + 8) * K, y * K);
+    ctx.lineTo((sx + 8) * K, (y + h) * K);
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+// 維護中的畫面：蓋住整個遊戲，顯示維護時間、倒數和進度條；螢幕矮（手機橫向）時把間距縮小
+function drawMaint() {
+  if (!maint.locked) return;
+  const now = maintNow(), win = maintWindow(now);
+  const w = Math.min(viewW - safeLeft - safeRight - 24, 400), tw = w - 40, availH = viewH - safeTop - safeBottom - 16;
+  const intro = wrapText('我們正在新增活動、修補漏洞，請稍等一下！', 13, tw);
+  const foot = wrapText((cloudIsNative() ? '時間到了就會自動恢復' : '時間到了會自動重新載入最新的版本') + '，你的進度都還在' +
+                        (cloud.user ? '，雲端存檔會在維護結束後自動同步。' : '。'), 11.5, tw);
+  const height = function (S) {
+    return 12 + S.top + 26 + S.t + intro.length * S.il + S.a + 18 + S.b + 14 + S.clock + S.d + 10 + S.e + foot.length * S.fl + S.end + 12;
+  };
+  let S = { top: 16, t: 12, il: 19, a: 8, b: 12, clock: 40, size: 34, d: 8, e: 14, fl: 16, end: 10 };
+  if (height(S) > availH) S = { top: 8, t: 6, il: 17, a: 3, b: 4, clock: 34, size: 30, d: 4, e: 8, fl: 15, end: 5 };
+  const h = height(S);
+  const x = safeLeft + (viewW - safeLeft - safeRight - w) / 2;
+  const y = Math.max(safeTop + 8, safeTop + (viewH - safeTop - safeBottom - h) / 2), cx = x + w / 2;
+  withAlpha(0.6, function () { fillBox(0, 0, viewW, viewH, COLOR_INK); });
+  fillBox(x, y, w, h, COLOR_BG);
+  strokeBox(x, y, w, h, 2, COLOR_INK);
+  drawHazard(x + 2, y + 2, w - 4, 10);
+  drawHazard(x + 2, y + h - 12, w - 4, 10);
+  let yy = y + 12 + S.top;
+  ctx.font = 'bold ' + Math.round(22 * K) + 'px ' + FONT_UI;
+  const titleW = ctx.measureText('系統維護中').width / K;
+  drawText('系統維護中', cx, yy + 13, 22, COLOR_INK, 'center', FONT_UI);
+  drawSprite(MAINT_CONE, cx - titleW / 2 - 12 - 24, yy + 3, MAINT_CONE_PALETTE, 2.2);
+  drawSprite(MAINT_CONE, cx + titleW / 2 + 12, yy + 3, MAINT_CONE_PALETTE, 2.2);
+  yy += 26 + S.t;
+  for (let i = 0; i < intro.length; i++) {
+    drawText(intro[i], cx, yy + S.il / 2, 13, COLOR_INK, 'center', FONT_UI);
+    yy += S.il;
+  }
+  yy += S.a;
+  drawTextFit('維護時間　' + maintDay(win.start) + ' ' + maintHM(win.start) + '–' + maintHM(win.end) + '（台灣時間）',
+              cx, yy + 9, 12, tw, COLOR_HUD_DIM, 'center', FONT_UI);
+  yy += 18 + S.b;
+  drawText('預計還有', cx, yy + 7, 11, COLOR_HUD_DIM, 'center', FONT_UI);
+  yy += 14;
+  drawText(maintClock(win.end - now), cx, yy + S.clock / 2, S.size, COLOR_INK, 'center', FONT_MONO);
+  yy += S.clock + S.d;
+  const ratio = Math.max(0, Math.min(1, (now - win.start) / (win.end - win.start)));
+  fillBox(x + 20, yy, tw, 10, '#ece6d8');
+  fillBox(x + 20, yy, tw * ratio, 10, '#ff8f3c');
+  strokeBox(x + 20, yy, tw, 10, 2, COLOR_INK);
+  yy += 10 + S.e;
+  for (let i = 0; i < foot.length; i++) {
+    drawText(foot[i], cx, yy + S.fl / 2, 11.5, COLOR_HUD_DIM, 'center', FONT_UI);
+    yy += S.fl;
+  }
+}
+
+// 按下按鍵、手指、滑鼠時檢查：維護中就擋住（馬上更新狀態，不等下一幀）
+function maintBlocks() {
+  maintCheck();
+  return maint.locked;
+}
+
+// 每一幀檢查：剛進入維護就關掉所有面板、動畫；維護結束時網頁版重新載入，拿到剛更新的版本
+function maintCheck() {
+  const lock = maintLocked();
+  if (lock && !maint.locked) {
+    closeAllPanels();
+    guide = null;
+    if (cutscene) { // 開場動畫停掉（沒看完，維護結束後會再播）
+      cutscene = null;
+      if (music.cs && music.ctx) music.cs.gain.setTargetAtTime(0, music.ctx.currentTime, 0.12);
+    }
+    if (cloud.open && !cloud.busy) closeCloudPanel();
+    releasePointers();
+  } else if (!lock && maint.locked && !cloudIsNative() && !maint.reloading) {
+    maint.reloading = true;
+    location.reload();
+  }
+  maint.locked = lock;
+}
+
 /* ------------------------------ 雲端存檔（綁定 Google 帳號） ------------------------------ */
 // 綁定 Google 帳號後，進度會自動備份到 Firebase 的雲端資料庫，換裝置用同一個 Google 帳號登入就能接著玩。
 // 網頁版用 Firebase 的網頁登入（Google 彈出視窗）；iPhone App 裡 Google 不允許在內嵌網頁登入，
@@ -7069,9 +7635,9 @@ function cloudApplyToGame() {
   ticketNote = { text: '已經和雲端的進度同步好了！', until: performance.now() + 4000 };
 }
 
-// 現在可以換存檔嗎（不在遊玩、開場動畫、練習、調整按鈕中）
+// 現在可以換存檔嗎（不在遊玩、開場動畫、練習、調整按鈕中，也不在系統維護中）
 function cloudCanApply() {
-  return state !== 'running' && !cutscene && !tutorial && !layoutEdit;
+  return state !== 'running' && !cutscene && !tutorial && !layoutEdit && !maintActive(); // 系統維護中先暫停
 }
 
 // 和雲端同步一次；回傳有沒有成功
@@ -7439,6 +8005,7 @@ function init() {
   resize();
   bindEvents();
   if (!introSeen()) startCutscene(true); // 第一次開啟：先看開場動畫，接著練習和遊戲說明
+  else if (newsUnread()) openNews(true);  // 有新的重要通知：自動跳出公告一次
   cloudInit(); // 雲端存檔：綁定過就在背景登入、同步
   requestAnimationFrame(function (now) {
     lastTime = now;
