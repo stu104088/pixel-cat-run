@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>遊玩人數統計</title>
+<meta name="robots" content="noindex">
+<style>
+  :root {
+    --bg: #fffaf0; --panel: #ffffff; --ink: #3d3552; --dim: #6b6485; --muted: #8f88a6; --line: #3d3552; --grid: #e6dfd0;
+    --series-1: #2a78d6; --series-2: #eb6834; --chip: #f2ecdf; --warn: #c22e33;
+    --ui: "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;
+    --mono: "Courier New", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --bg: #1d1628; --panel: #2a2238; --ink: #f2ecdf; --dim: #c3bbd6; --muted: #9a92b2; --line: #f2ecdf;
+      --grid: #3d3450; --series-1: #3987e5; --series-2: #d95926; --chip: #3a3050; --warn: #ff7a7f; color-scheme: dark; }
+  }
+  :root[data-theme="dark"] { --bg: #1d1628; --panel: #2a2238; --ink: #f2ecdf; --dim: #c3bbd6; --muted: #9a92b2; --line: #f2ecdf;
+    --grid: #3d3450; --series-1: #3987e5; --series-2: #d95926; --chip: #3a3050; --warn: #ff7a7f; color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.6 var(--ui); }
+  main { max-width: 760px; margin: 0 auto; padding: 24px max(16px, env(safe-area-inset-right, 0px)) 48px max(16px, env(safe-area-inset-left, 0px)); }
+  header { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin: 0 0 6px; }
+  h1 { font-size: 24px; margin: 0; }
+  h2 { font-size: 17px; margin: 0 0 10px; }
+  .who { color: var(--dim); font-size: 13px; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  button { font: 700 14px var(--ui); padding: 8px 14px; border: 3px solid var(--line); background: var(--chip); color: var(--ink); cursor: pointer; }
+  button.main { background: var(--ink); color: var(--bg); }
+  button:disabled { opacity: 0.5; cursor: default; }
+  button:focus-visible { outline: 3px solid #8a3ffc; outline-offset: 2px; }
+  .note { color: var(--dim); font-size: 13px; margin: 0 0 18px; }
+  .msg { border: 2px dashed var(--line); padding: 10px 12px; margin: 0 0 18px; font-weight: 700; }
+  .msg.err { color: var(--warn); border-color: var(--warn); }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 0 0 22px; }
+  .tile { background: var(--panel); border: 3px solid var(--line); padding: 10px 12px; min-width: 0; }
+  .tile .label { color: var(--dim); font-size: 13px; }
+  .tile .num { font: 700 30px/1.15 var(--mono); }
+  .tile .sub { color: var(--muted); font-size: 12px; }
+  .card { background: var(--panel); border: 3px solid var(--line); padding: 14px; margin: 0 0 22px; min-width: 0; }
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 13px; color: var(--dim); margin: 0 0 8px; }
+  .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+  .chart { position: relative; overflow-x: auto; }
+  .chart svg { display: block; width: 100%; min-width: 520px; height: auto; }
+  .tip { position: absolute; pointer-events: none; background: var(--ink); color: var(--bg); font-size: 13px; padding: 6px 9px; white-space: nowrap; transform: translate(-50%, -100%); }
+  .tip[hidden] { display: none; }
+  .plat { display: grid; grid-template-columns: 7.5em minmax(0, 1fr) 4.5em; gap: 8px; align-items: center; margin: 0 0 8px; font-size: 14px; }
+  .plat .bar { height: 14px; background: var(--chip); border-radius: 0 4px 4px 0; overflow: hidden; }
+  .plat .bar span { display: block; height: 100%; background: var(--series-1); border-radius: 0 4px 4px 0; }
+  .plat b { font-family: var(--mono); text-align: right; }
+  details { margin-top: 10px; font-size: 14px; }
+  table { border-collapse: collapse; width: 100%; margin-top: 8px; }
+  th, td { text-align: right; padding: 4px 8px; border-bottom: 1px solid var(--grid); font-family: var(--mono); }
+  th:first-child, td:first-child { text-align: left; font-family: var(--ui); }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>遊玩人數統計</h1>
+      <div class="who" id="who">還沒登入</div>
+    </div>
+    <div class="actions">
+      <button type="button" class="main" id="login">用 Google 帳號登入</button>
+      <button type="button" id="reload" hidden>重新整理</button>
+      <button type="button" id="logout" hidden>登出</button>
+    </div>
+  </header>
+  <p class="note">像素小貓快跑的匿名統計：每台裝置一組隨機編號，每天第一次打開遊戲時記一次。同一個人換裝置、清除瀏覽器資料會算成新的一台，所以數字是「裝置數」，大約等於人數。日期是台灣時間。只有管理員帳號看得到。</p>
+  <p class="msg" id="msg" role="status" hidden></p>
+  <div id="data" hidden>
+    <div class="tiles">
+      <div class="tile"><div class="label">總共玩過</div><div class="num" id="t-all">–</div><div class="sub">台裝置</div></div>
+      <div class="tile"><div class="label">今天</div><div class="num" id="t-today">–</div><div class="sub" id="t-today-new"></div></div>
+      <div class="tile"><div class="label">昨天</div><div class="num" id="t-yday">–</div><div class="sub" id="t-yday-new"></div></div>
+      <div class="tile"><div class="label">最近 7 天有玩</div><div class="num" id="t-7">–</div><div class="sub">台裝置</div></div>
+      <div class="tile"><div class="label">最近 30 天有玩</div><div class="num" id="t-30">–</div><div class="sub">台裝置</div></div>
+      <div class="tile"><div class="label">綁定 Google 帳號</div><div class="num" id="t-bound">–</div><div class="sub">個帳號</div></div>
+    </div>
+    <section class="card">
+      <h2>最近 14 天：每天有幾台裝置在玩</h2>
+      <div class="legend"><span><i style="background: var(--series-1)"></i>之前就玩過</span><span><i style="background: var(--series-2)"></i>第一次玩</span></div>
+      <div class="chart" id="chart"><div class="tip" id="tip" hidden></div></div>
+      <details><summary>看表格</summary><table id="table"></table></details>
+    </section>
+    <section class="card">
+      <h2>用什麼玩（全部裝置）</h2>
+      <div id="plats"></div>
+    </section>
+  </div>
+</main>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script>
+const CONFIG = { apiKey: 'AIzaSyBjeysFPFOMW7mW0cxPIrg59j79f2ShQLQ', authDomain: 'pixel-cat-run.firebaseapp.com',
+                 projectId: 'pixel-cat-run', appId: '1:716831763149:web:0a81cb24033f9500cd1784' };
+const ADMIN_UID = 'snzuGubXCtfOZqNUWPssYuIkLPm2'; // 只有這個帳號讀得到（Firestore 的規則也是這樣設的）
+const BASE = 'https://firestore.googleapis.com/v1/projects/pixel-cat-run/databases/(default)/documents';
+const PLATFORMS = [['app', 'iPhone App'], ['mobile', '手機瀏覽器'], ['desktop', '電腦瀏覽器']];
+const $ = function (id) { return document.getElementById(id); };
+firebase.initializeApp(CONFIG);
+const auth = firebase.auth();
+
+function say(text, err) { const m = $('msg'); m.hidden = !text; m.textContent = text || ''; m.classList.toggle('err', !!err); }
+function num(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+// 台灣時間的日期：back 天前（0 是今天）
+function twDate(back) { return new Date(Date.now() + 8 * 3600000 - back * 86400000).toISOString().slice(0, 10); }
+
+// 數一數有幾份文件（Firestore 的計數查詢；每查一次大約算 1 次讀取）
+async function count(token, parent, collection, field, op, value) {
+  const q = { from: [{ collectionId: collection }] };
+  if (field) q.where = { fieldFilter: { field: { fieldPath: field }, op: op, value: { stringValue: value } } };
+  const r = await fetch(BASE + (parent ? '/' + parent : '') + ':runAggregationQuery', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+    body: JSON.stringify({ structuredAggregationQuery: { structuredQuery: q, aggregations: [{ alias: 'n', count: {} }] } }) });
+  if (r.status === 403) throw new Error('denied');
+  if (r.status !== 200) throw new Error('http' + r.status);
+  const j = await r.json(), f = j && j[0] && j[0].result && j[0].result.aggregateFields;
+  return f && f.n ? parseInt(f.n.integerValue, 10) || 0 : 0;
+}
+
+async function load() {
+  const u = auth.currentUser;
+  if (!u) return;
+  if (u.uid !== ADMIN_UID) { say('這個帳號不是管理員，看不到統計。請登出後換管理員的 Google 帳號。', true); $('data').hidden = true; return; }
+  say('讀取中…');
+  $('reload').disabled = true;
+  try {
+    const t = await u.getIdToken(), days = [];
+    for (let i = 13; i >= 0; i--) days.push(twDate(i));
+    const jobs = [
+      count(t, '', 'devices'), count(t, '', 'devices', 'last', 'GREATER_THAN_OR_EQUAL', twDate(6)),
+      count(t, '', 'devices', 'last', 'GREATER_THAN_OR_EQUAL', twDate(29)), count(t, '', 'players')
+    ].concat(PLATFORMS.map(function (p) { return count(t, '', 'devices', 'platform', 'EQUAL', p[0]); }))
+     .concat(days.map(function (d) { return count(t, 'days/' + d, 'devices'); }))
+     .concat(days.map(function (d) { return count(t, '', 'devices', 'first', 'EQUAL', d); }));
+    const r = await Promise.all(jobs), n = PLATFORMS.length;
+    const all = r[0], plats = r.slice(4, 4 + n), active = r.slice(4 + n, 4 + n + 14), fresh = r.slice(4 + n + 14);
+    $('t-all').textContent = num(all);
+    $('t-7').textContent = num(r[1]);
+    $('t-30').textContent = num(r[2]);
+    $('t-bound').textContent = num(r[3]);
+    $('t-today').textContent = num(active[13]);
+    $('t-today-new').textContent = '其中第一次玩 ' + num(fresh[13]);
+    $('t-yday').textContent = num(active[12]);
+    $('t-yday-new').textContent = '其中第一次玩 ' + num(fresh[12]);
+    drawChart(days, active, fresh);
+    drawPlats(plats, all);
+    $('data').hidden = false;
+    say('');
+  } catch (e) {
+    say(e.message === 'denied' ? '雲端拒絕讀取：這個帳號沒有權限，或 Firebase 的規則還沒更新。' : '讀不到資料（' + e.message + '），請確認網路後按「重新整理」。', true);
+  } finally {
+    $('reload').disabled = false;
+  }
+}
+
+// 長條圖：每天一根，下面是第一次玩的（橘），上面是之前就玩過的（藍）
+function drawChart(days, active, fresh) {
+  const W = 680, H = 260, L = 36, R = 8, T = 14, B = 30, box = $('chart');
+  const max = Math.max(4, Math.max.apply(null, active));
+  const step = Math.pow(10, Math.floor(Math.log10(max))), top = Math.ceil(max / step) * step;
+  const ticks = [0, top / 2, top].filter(function (v, i, a) { return a.indexOf(v) === i; });
+  const y = function (v) { return T + (H - T - B) * (1 - v / top); };
+  const slot = (W - L - R) / days.length, bw = Math.min(28, slot * 0.6);
+  let s = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="最近 14 天每天有玩的裝置數">';
+  ticks.forEach(function (v) {
+    s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(v) + '" y2="' + y(v) + '" stroke="var(--grid)" stroke-width="1"/>' +
+         '<text x="' + (L - 6) + '" y="' + (y(v) + 4) + '" text-anchor="end" font-size="11" fill="var(--muted)" font-family="var(--mono)">' + Math.round(v) + '</text>';
+  });
+  const rounded = function (x, y0, w, h) { // 上面兩個角圓 4px 的長條（貼著底線那端是平的）
+    const r = Math.min(4, h, w / 2);
+    return 'M' + x + ',' + (y0 + h) + 'V' + (y0 + r) + 'Q' + x + ',' + y0 + ' ' + (x + r) + ',' + y0 + 'H' + (x + w - r) +
+           'Q' + (x + w) + ',' + y0 + ' ' + (x + w) + ',' + (y0 + r) + 'V' + (y0 + h) + 'Z';
+  };
+  days.forEach(function (d, i) {
+    const x = L + slot * i + (slot - bw) / 2, a = active[i], f = Math.min(fresh[i], a), old = a - f;
+    if (f > 0) { const h = y(0) - y(f); s += (old > 0 ? '<rect x="' + x + '" y="' + y(f) + '" width="' + bw + '" height="' + h + '" fill="var(--series-2)"/>'
+                                                 : '<path d="' + rounded(x, y(f), bw, h) + '" fill="var(--series-2)"/>'); }
+    if (old > 0) { const y0 = y(a), h = y(f) - y(a) - (f > 0 ? 2 : 0); if (h > 0) s += '<path d="' + rounded(x, y0, bw, h) + '" fill="var(--series-1)"/>'; }
+    if (i % 2 === 1 || i === days.length - 1) s += '<text x="' + (x + bw / 2) + '" y="' + (H - 10) + '" text-anchor="middle" font-size="11" fill="var(--muted)">' + (+d.slice(5, 7)) + '/' + (+d.slice(8, 10)) + '</text>';
+    s += '<rect class="hit" data-i="' + i + '" x="' + (L + slot * i) + '" y="' + T + '" width="' + slot + '" height="' + (H - T - B) + '" fill="transparent"/>';
+  });
+  s += '<line x1="' + L + '" x2="' + (W - R) + '" y1="' + y(0) + '" y2="' + y(0) + '" stroke="var(--muted)" stroke-width="1"/></svg>';
+  box.querySelectorAll('svg').forEach(function (el) { el.remove(); });
+  box.insertAdjacentHTML('beforeend', s);
+  const tip = $('tip');
+  box.querySelectorAll('.hit').forEach(function (h) {
+    const show = function () {
+      const i = +h.getAttribute('data-i'), rb = h.getBoundingClientRect(), rc = box.getBoundingClientRect();
+      tip.textContent = days[i].slice(5).replace('-', '/') + '：' + active[i] + ' 台（第一次玩 ' + Math.min(fresh[i], active[i]) + '）';
+      tip.style.left = (rb.left - rc.left + rb.width / 2 + box.scrollLeft) + 'px';
+      tip.style.top = (rb.top - rc.top + 4) + 'px';
+      tip.hidden = false;
+    };
+    h.addEventListener('mouseenter', show);
+    h.addEventListener('click', show);
+    h.addEventListener('mouseleave', function () { tip.hidden = true; });
+  });
+  $('table').innerHTML = '<tr><th>日期</th><th>有玩</th><th>第一次玩</th></tr>' + days.map(function (d, i) {
+    return '<tr><td>' + d + '</td><td>' + active[i] + '</td><td>' + Math.min(fresh[i], active[i]) + '</td></tr>';
+  }).reverse().join('');
+}
+
+function drawPlats(counts, all) {
+  $('plats').innerHTML = PLATFORMS.map(function (p, i) {
+    const pct = all ? Math.round(counts[i] / all * 100) : 0;
+    return '<div class="plat"><span>' + p[1] + '</span><div class="bar"><span style="width:' + pct + '%"></span></div><b>' + num(counts[i]) + '</b></div>';
+  }).join('');
+}
+
+$('login').addEventListener('click', function () {
+  const p = new firebase.auth.GoogleAuthProvider();
+  p.setCustomParameters({ prompt: 'select_account' });
+  auth.signInWithPopup(p).catch(function (e) { say(/popup-closed|cancelled/.test(e.code || '') ? '登入視窗關掉了。' : '登入失敗（' + (e.code || e.message) + '）', true); });
+});
+$('logout').addEventListener('click', function () { auth.signOut(); });
+$('reload').addEventListener('click', load);
+auth.onAuthStateChanged(function (u) {
+  $('login').hidden = !!u;
+  $('logout').hidden = !u;
+  $('reload').hidden = !u;
+  $('who').textContent = u ? '已登入：' + (u.displayName || 'Google 帳號') : '還沒登入：請用管理員的 Google 帳號登入';
+  if (!u) { $('data').hidden = true; say(''); return; }
+  load();
+});
+</script>
+</body>
+</html>
