@@ -53,6 +53,22 @@
   table { border-collapse: collapse; width: 100%; margin-top: 8px; }
   th, td { text-align: right; padding: 4px 8px; border-bottom: 1px solid var(--grid); font-family: var(--mono); }
   th:first-child, td:first-child { text-align: left; font-family: var(--ui); }
+  .seg { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 10px; }
+  .seg button { padding: 6px 12px; }
+  .seg button[aria-pressed="true"] { background: var(--ink); color: var(--bg); }
+  .scroll { overflow-x: auto; }
+  #ac-table { min-width: 620px; }
+  #ac-table td { vertical-align: top; }
+  #ac-table th:nth-child(2), #ac-table td:nth-child(2) { text-align: left; font-family: var(--ui); }
+  #ac-table tr.sus td { background: color-mix(in srgb, var(--warn) 10%, transparent); }
+  .flag { display: inline-block; font: 700 12px var(--ui); color: var(--warn); border: 1px solid var(--warn); padding: 0 5px; margin: 2px 4px 0 0; white-space: nowrap; }
+  .tag-ban { display: inline-block; font: 700 12px var(--ui); background: var(--ink); color: var(--bg); padding: 0 6px; white-space: nowrap; }
+  td .mini { font: 700 12px var(--ui); padding: 3px 8px; border-width: 2px; white-space: nowrap; }
+  td .mini.danger { background: var(--warn); border-color: var(--warn); color: #fff; }
+  .bans { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
+  .ban-row { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; border: 2px solid var(--grid); padding: 6px 10px; font-size: 14px; }
+  .ban-row small { color: var(--muted); }
+  h3 { font-size: 15px; margin: 16px 0 0; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -89,6 +105,21 @@
     <section class="card">
       <h2>用什麼玩（全部裝置）</h2>
       <div id="plats"></div>
+    </section>
+    <section class="card" id="ac">
+      <h2>排行榜檢查（防作弊）</h2>
+      <p class="note">伺服器已經會擋掉「不可能的成績」（跑太快、每公尺分數太高）。這裡列出排行榜前 50 名，比較可疑的標成紅色，請自己看過再決定：
+        <b>每公尺分數</b>一般在 0.8～1.6（狗狗 1.2、企鵝蹲著 1.6），連續擦身而過最多大約到 3；
+        <b>距離</b>超過 12,000 公尺代表用最快的角色不失誤也要跑 6 分鐘以上；
+        <b>遠遠領先</b>是第 1 名比第 2 名多 3 倍以上。按「封鎖」會把他從本週和總排行拿掉，之後也不能再上榜。</p>
+      <div class="seg" role="group" aria-label="哪一個排行榜">
+        <button type="button" data-board="week" aria-pressed="true">本週</button>
+        <button type="button" data-board="all" aria-pressed="false">總排行</button>
+      </div>
+      <p class="msg" id="ac-msg" role="status" hidden></p>
+      <div class="scroll"><table id="ac-table"></table></div>
+      <h3>封鎖名單</h3>
+      <div class="bans" id="ac-bans"></div>
     </section>
   </div>
 </main>
@@ -151,6 +182,7 @@ async function load() {
     drawPlats(plats, all);
     $('data').hidden = false;
     say('');
+    loadAc();
   } catch (e) {
     say(e.message === 'denied' ? '雲端拒絕讀取：這個帳號沒有權限，或 Firebase 的規則還沒更新。' : '讀不到資料（' + e.message + '），請確認網路後按「重新整理」。', true);
   } finally {
@@ -204,6 +236,171 @@ function drawChart(days, active, fresh) {
     return '<tr><td>' + d + '</td><td>' + active[i] + '</td><td>' + Math.min(fresh[i], active[i]) + '</td></tr>';
   }).reverse().join('');
 }
+
+/* ---------------- 排行榜檢查（防作弊）---------------- */
+const DOCS = 'projects/pixel-cat-run/databases/(default)/documents/';
+const CHAR_NAMES = { cat: '小貓', dog: '狗狗', rabbit: '兔子', turtle: '烏龜', penguin: '企鵝', chick: '小雞', fox: '小狐狸' };
+const ac = { board: 'week', rows: [], bans: {}, pending: '', busy: false };
+function esc(t) { return String(t).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+function acSay(text, err) { const m = $('ac-msg'); m.hidden = !text; m.textContent = text || ''; m.classList.toggle('err', !!err); }
+
+// 這週排行的代號（和遊戲一樣：每週四 08:30 台灣時間開始，代號是那天的日期）
+function weekKey(now) {
+  const H = 3600000, D = 24 * H, local = now + 8 * H, midnight = local - (((local % D) + D) % D);
+  const day = new Date(midnight).getUTCDay();
+  let start = midnight - ((day - 4 + 7) % 7) * D + (8 * 60 + 30) * 60000 - 8 * H;
+  if (start > now) start -= 7 * D;
+  return new Date(start + 8 * H).toISOString().slice(0, 10);
+}
+
+function fieldVal(f) {
+  if (!f) return null;
+  if ('integerValue' in f) return parseInt(f.integerValue, 10);
+  if ('stringValue' in f) return f.stringValue;
+  if ('timestampValue' in f) return f.timestampValue;
+  if ('doubleValue' in f) return f.doubleValue;
+  return null;
+}
+
+async function fsTop(token, parent) {
+  const r = await fetch(BASE + (parent ? '/' + parent : '') + ':runQuery', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+    body: JSON.stringify({ structuredQuery: { from: [{ collectionId: 'scores' }], orderBy: [{ field: { fieldPath: 'score' }, direction: 'DESCENDING' }], limit: 50 } }) });
+  if (r.status !== 200) throw new Error('http' + r.status);
+  return (await r.json()).filter(function (x) { return x.document; }).map(function (x) {
+    const f = x.document.fields || {};
+    return { uid: x.document.name.split('/').pop(), name: fieldVal(f.name) || '', score: fieldVal(f.score) || 0, distance: fieldVal(f.distance) || 0,
+             ch: fieldVal(f.character) || '', at: fieldVal(f.updatedAt) || 0 };
+  });
+}
+
+async function fsBans(token) {
+  const out = {};
+  let page = '';
+  for (let i = 0; i < 10; i++) {
+    const r = await fetch(BASE + '/bans?pageSize=300' + (page ? '&pageToken=' + encodeURIComponent(page) : ''), { headers: { Authorization: 'Bearer ' + token } });
+    if (r.status !== 200) throw new Error(r.status === 403 ? 'denied' : 'http' + r.status);
+    const j = await r.json();
+    (j.documents || []).forEach(function (d) {
+      const f = d.fields || {};
+      out[d.name.split('/').pop()] = { name: fieldVal(f.name) || '', at: fieldVal(f.at) || '', score: fieldVal(f.score), distance: fieldVal(f.distance) };
+    });
+    if (!j.nextPageToken) break;
+    page = j.nextPageToken;
+  }
+  return out;
+}
+
+async function fsCommit(token, writes) {
+  const r = await fetch(BASE + ':commit', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + token },
+                                            body: JSON.stringify({ writes: writes }) });
+  if (r.status === 403) throw new Error('denied');
+  if (r.status !== 200) throw new Error('http' + r.status);
+}
+
+// 可疑的地方（只是提醒，要不要封鎖由管理員決定）
+function acFlags(row, i, rows) {
+  const flags = [], ppm = row.score / Math.max(1, row.distance);
+  if (ppm > 3) flags.push('每公尺分數偏高');
+  if (row.distance >= 12000) flags.push('距離很長');
+  if (i === 0 && rows[1] && rows[1].score > 0 && row.score > rows[1].score * 3) flags.push('遠遠領先');
+  return flags;
+}
+
+function acTime(ms) {
+  if (!ms) return '';
+  const d = new Date(ms + 8 * 3600000);
+  return (d.getUTCMonth() + 1) + '/' + d.getUTCDate() + ' ' + String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0');
+}
+
+function renderAc() {
+  document.querySelectorAll('#ac .seg button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-board') === ac.board)); });
+  const rows = ac.rows;
+  if (!rows.length) { $('ac-table').innerHTML = '<tr><td>這個排行榜還沒有人。</td></tr>'; }
+  else {
+    $('ac-table').innerHTML = '<tr><th>名次</th><th>名字</th><th>分數</th><th>距離</th><th>每公尺分數</th><th>送出時間</th><th></th></tr>' + rows.map(function (r, i) {
+      const flags = acFlags(r, i, rows), banned = !!ac.bans[r.uid];
+      let act;
+      if (r.uid === ADMIN_UID) act = '<small style="color:var(--muted)">管理員</small>';
+      else if (banned) act = '<span class="tag-ban">已封鎖</span>';
+      else if (ac.pending === r.uid) act = '<button type="button" class="mini danger" data-ban="' + r.uid + '"' + (ac.busy ? ' disabled' : '') + '>確定封鎖</button> <button type="button" class="mini" data-cancel="1"' + (ac.busy ? ' disabled' : '') + '>取消</button>';
+      else act = '<button type="button" class="mini" data-ask="' + r.uid + '"' + (ac.busy ? ' disabled' : '') + '>封鎖</button>';
+      return '<tr' + (flags.length ? ' class="sus"' : '') + '><td>' + (i + 1) + '</td><td>' + esc(r.name) + '<br><small style="color:var(--muted)">' + esc(CHAR_NAMES[r.ch] || r.ch) + '</small>' +
+             (flags.length ? '<br>' + flags.map(function (f) { return '<span class="flag">' + f + '</span>'; }).join('') : '') + '</td><td>' + num(r.score) + '</td><td>' + num(r.distance) + ' m</td><td>' +
+             (r.score / Math.max(1, r.distance)).toFixed(2) + '</td><td>' + acTime(r.at) + '</td><td>' + act + '</td></tr>';
+    }).join('');
+  }
+  const ids = Object.keys(ac.bans);
+  $('ac-bans').innerHTML = ids.length ? ids.map(function (uid) {
+    const b = ac.bans[uid];
+    return '<div class="ban-row"><span>' + esc(b.name || '（沒有名字）') + ' <small>' + (b.score != null ? num(b.score) + ' 分、' + num(b.distance || 0) + ' m' : '') + (b.at ? '　' + esc(String(b.at).slice(0, 10)) : '') + '</small></span>' +
+           '<button type="button" class="mini" data-unban="' + uid + '"' + (ac.busy ? ' disabled' : '') + '>解除封鎖</button></div>';
+  }).join('') : '<p class="note" style="margin:0">目前沒有封鎖任何人。</p>';
+}
+
+async function loadAc() {
+  const u = auth.currentUser;
+  if (!u || u.uid !== ADMIN_UID) return;
+  acSay('讀取排行榜…');
+  try {
+    const t = await u.getIdToken();
+    ac.rows = await fsTop(t, ac.board === 'week' ? 'weeks/' + weekKey(Date.now()) : '');
+    let bansOk = true;
+    try { ac.bans = await fsBans(t); } catch (e) { ac.bans = {}; bansOk = false; }
+    renderAc();
+    acSay(bansOk ? '' : '排行榜讀到了，但讀不到封鎖名單：Firebase 的規則還沒更新（要加上管理員的權限），現在封鎖也會失敗。', !bansOk);
+  } catch (e) {
+    acSay('讀不到排行榜（' + e.message + '）。', true);
+  }
+}
+
+async function acBan(uid) {
+  const u = auth.currentUser, row = ac.rows.find(function (r) { return r.uid === uid; });
+  if (!u || !row || ac.busy || uid === ADMIN_UID) return;
+  ac.busy = true; renderAc(); acSay('封鎖中…');
+  try {
+    const t = await u.getIdToken();
+    await fsCommit(t, [
+      { update: { name: DOCS + 'bans/' + uid, fields: { name: { stringValue: row.name }, score: { integerValue: String(row.score) }, distance: { integerValue: String(row.distance) } } },
+        updateTransforms: [{ fieldPath: 'at', setToServerValue: 'REQUEST_TIME' }] },
+      { delete: DOCS + 'scores/' + uid },
+      { delete: DOCS + 'weeks/' + weekKey(Date.now()) + '/scores/' + uid }
+    ]);
+    ac.pending = '';
+    ac.busy = false;
+    await loadAc();
+    acSay('已封鎖「' + row.name + '」，也從本週和總排行拿掉了。');
+  } catch (e) {
+    ac.busy = false; renderAc();
+    acSay(e.message === 'denied' ? '雲端拒絕：Firebase 的規則還沒加上管理員的權限。' : '封鎖失敗（' + e.message + '），請再試一次。', true);
+  }
+}
+
+async function acUnban(uid) {
+  const u = auth.currentUser, b = ac.bans[uid];
+  if (!u || ac.busy) return;
+  ac.busy = true; renderAc(); acSay('解除中…');
+  try {
+    const t = await u.getIdToken();
+    await fsCommit(t, [{ delete: DOCS + 'bans/' + uid }]);
+    ac.busy = false;
+    await loadAc();
+    acSay('已解除「' + ((b && b.name) || uid) + '」的封鎖。之前被拿掉的成績不會回來，要重新跑。');
+  } catch (e) {
+    ac.busy = false; renderAc();
+    acSay('解除失敗（' + e.message + '），請再試一次。', true);
+  }
+}
+
+$('ac').addEventListener('click', function (e) {
+  const b = e.target.closest('button');
+  if (!b || b.disabled) return;
+  if (b.hasAttribute('data-board')) { ac.board = b.getAttribute('data-board'); ac.pending = ''; loadAc(); }
+  else if (b.hasAttribute('data-ask')) { ac.pending = b.getAttribute('data-ask'); renderAc(); }
+  else if (b.hasAttribute('data-cancel')) { ac.pending = ''; renderAc(); }
+  else if (b.hasAttribute('data-ban')) acBan(b.getAttribute('data-ban'));
+  else if (b.hasAttribute('data-unban')) acUnban(b.getAttribute('data-unban'));
+});
 
 function drawPlats(counts, all) {
   $('plats').innerHTML = PLATFORMS.map(function (p, i) {
