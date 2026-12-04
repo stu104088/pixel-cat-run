@@ -69,6 +69,11 @@
   .ban-row { display: flex; gap: 10px; align-items: center; justify-content: space-between; flex-wrap: wrap; border: 2px solid var(--grid); padding: 6px 10px; font-size: 14px; }
   .ban-row small { color: var(--muted); }
   h3 { font-size: 15px; margin: 16px 0 0; }
+  .balls { display: inline-flex; gap: 3px; vertical-align: -2px; margin-right: 6px; }
+  .balls i { width: 11px; height: 11px; border-radius: 50%; border: 2px solid var(--line); display: inline-block; }
+  .balls i.on { background: var(--warn); border-color: var(--warn); }
+  .confirm { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; max-width: 15em; white-space: normal; text-align: left; font-family: var(--ui); }
+  .confirm small { color: var(--warn); font-weight: 700; line-height: 1.4; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -107,18 +112,20 @@
       <div id="plats"></div>
     </section>
     <section class="card" id="ac">
-      <h2>排行榜檢查（防作弊）</h2>
+      <h2>排行榜檢查（防作弊三好球）</h2>
       <p class="note">伺服器已經會擋掉「不可能的成績」（跑太快、每公尺分數太高）。這裡列出排行榜前 50 名，比較可疑的標成紅色，請自己看過再決定：
         <b>每公尺分數</b>一般在 0.8～1.6（狗狗 1.2、企鵝蹲著 1.6），連續擦身而過最多大約到 3；
         <b>距離</b>超過 12,000 公尺代表用最快的角色不失誤也要跑 6 分鐘以上；
-        <b>遠遠領先</b>是第 1 名比第 2 名多 3 倍以上。按「封鎖」會把他從本週和總排行拿掉，之後也不能再上榜。</p>
+        <b>遠遠領先</b>是第 1 名比第 2 名多 3 倍以上。</p>
+      <p class="note">確定是作弊就按「記好球」：<b>一好球</b>只警告；<b>二好球</b>警告、取消他排行榜上所有成績、暫停遊玩 3 天；<b>三好球</b>封鎖帳號（他可以寄信到 lleo123jp@gmail.com 申訴）。
+        玩家下次打開遊戲（最晚 10 分鐘內）就會看到警告或被擋住。判斷錯了、或申訴通過，可以在下面的「作弊紀錄」撤回。</p>
       <div class="seg" role="group" aria-label="哪一個排行榜">
         <button type="button" data-board="week" aria-pressed="true">本週</button>
         <button type="button" data-board="all" aria-pressed="false">總排行</button>
       </div>
       <p class="msg" id="ac-msg" role="status" hidden></p>
       <div class="scroll"><table id="ac-table"></table></div>
-      <h3>封鎖名單</h3>
+      <h3>作弊紀錄</h3>
       <div class="bans" id="ac-bans"></div>
     </section>
   </div>
@@ -237,12 +244,18 @@ function drawChart(days, active, fresh) {
   }).reverse().join('');
 }
 
-/* ---------------- 排行榜檢查（防作弊）---------------- */
+/* ---------------- 排行榜檢查（防作弊三好球）---------------- */
+// 雲端：cheats/{uid} = { strikes: 1~3, name, until（二好球暫停到什麼時候）, s1At/s2At/s3At, s1Score…（記好球當時的成績）}
+//       bans/{uid} = 三好球（封鎖）；遊戲讀 cheats/{uid} 顯示警告、暫停、封鎖的畫面，Firestore 規則也會擋暫停中和封鎖的帳號
 const DOCS = 'projects/pixel-cat-run/databases/(default)/documents/';
 const CHAR_NAMES = { cat: '小貓', dog: '狗狗', rabbit: '兔子', turtle: '烏龜', penguin: '企鵝', chick: '小雞', fox: '小狐狸' };
-const ac = { board: 'week', rows: [], bans: {}, pending: '', busy: false };
+const STRIKE_TEXT = ['', '一好球：只警告，不處分', '二好球：警告、取消他排行榜上所有成績、暫停遊玩 3 天', '三好球：封鎖帳號（他可以寄信申訴）'];
+const PAUSE_MS = 3 * 24 * 3600000;
+const ac = { board: 'week', rows: [], cheats: {}, bans: {}, pending: '', busy: false };
 function esc(t) { return String(t).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
 function acSay(text, err) { const m = $('ac-msg'); m.hidden = !text; m.textContent = text || ''; m.classList.toggle('err', !!err); }
+function int(n) { return { integerValue: String(n) }; }
+function str(t) { return { stringValue: String(t) }; }
 
 // 這週排行的代號（和遊戲一樣：每週四 08:30 台灣時間開始，代號是那天的日期）
 function weekKey(now) {
@@ -274,16 +287,18 @@ async function fsTop(token, parent) {
   });
 }
 
-async function fsBans(token) {
+// 讀整個集合（cheats、bans）：{ uid: { 欄位: 值 } }
+async function fsList(token, collection) {
   const out = {};
   let page = '';
   for (let i = 0; i < 10; i++) {
-    const r = await fetch(BASE + '/bans?pageSize=300' + (page ? '&pageToken=' + encodeURIComponent(page) : ''), { headers: { Authorization: 'Bearer ' + token } });
+    const r = await fetch(BASE + '/' + collection + '?pageSize=300' + (page ? '&pageToken=' + encodeURIComponent(page) : ''), { headers: { Authorization: 'Bearer ' + token } });
     if (r.status !== 200) throw new Error(r.status === 403 ? 'denied' : 'http' + r.status);
     const j = await r.json();
     (j.documents || []).forEach(function (d) {
-      const f = d.fields || {};
-      out[d.name.split('/').pop()] = { name: fieldVal(f.name) || '', at: fieldVal(f.at) || '', score: fieldVal(f.score), distance: fieldVal(f.distance) };
+      const f = d.fields || {}, row = {};
+      Object.keys(f).forEach(function (k) { row[k] = fieldVal(f[k]); });
+      out[d.name.split('/').pop()] = row;
     });
     if (!j.nextPageToken) break;
     page = j.nextPageToken;
@@ -298,7 +313,7 @@ async function fsCommit(token, writes) {
   if (r.status !== 200) throw new Error('http' + r.status);
 }
 
-// 可疑的地方（只是提醒，要不要封鎖由管理員決定）
+// 可疑的地方（只是提醒，要不要記好球由管理員決定）
 function acFlags(row, i, rows) {
   const flags = [], ppm = row.score / Math.max(1, row.distance);
   if (ppm > 3) flags.push('每公尺分數偏高');
@@ -313,29 +328,49 @@ function acTime(ms) {
   return (d.getUTCMonth() + 1) + '/' + d.getUTCDate() + ' ' + String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0');
 }
 
+function strikesOf(uid) {
+  const c = ac.cheats[uid];
+  if (c) return Math.min(3, c.strikes | 0);
+  return ac.bans[uid] ? 3 : 0;
+}
+function balls(n) { return '<span class="balls" aria-label="' + n + ' 好球">' + [1, 2, 3].map(function (i) { return '<i class="' + (i <= n ? 'on' : '') + '"></i>'; }).join('') + '</span>'; }
+function cheatStatus(uid) {
+  const c = ac.cheats[uid], n = strikesOf(uid);
+  if (n >= 3) return c ? '三好球：已封鎖' : '已封鎖（之前直接封鎖的）';
+  if (n === 2) { const u = c && c.until ? Date.parse(c.until) : 0; return u > Date.now() ? '二好球：暫停到 ' + acTime(u) : '二好球：暫停已結束'; }
+  if (n === 1) return '一好球：已警告';
+  return '';
+}
+function dis() { return ac.busy ? ' disabled' : ''; }
+
 function renderAc() {
   document.querySelectorAll('#ac .seg button').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-board') === ac.board)); });
   const rows = ac.rows;
   if (!rows.length) { $('ac-table').innerHTML = '<tr><td>這個排行榜還沒有人。</td></tr>'; }
   else {
     $('ac-table').innerHTML = '<tr><th>名次</th><th>名字</th><th>分數</th><th>距離</th><th>每公尺分數</th><th>送出時間</th><th></th></tr>' + rows.map(function (r, i) {
-      const flags = acFlags(r, i, rows), banned = !!ac.bans[r.uid];
+      const flags = acFlags(r, i, rows), n = strikesOf(r.uid);
       let act;
       if (r.uid === ADMIN_UID) act = '<small style="color:var(--muted)">管理員</small>';
-      else if (banned) act = '<span class="tag-ban">已封鎖</span>';
-      else if (ac.pending === r.uid) act = '<button type="button" class="mini danger" data-ban="' + r.uid + '"' + (ac.busy ? ' disabled' : '') + '>確定封鎖</button> <button type="button" class="mini" data-cancel="1"' + (ac.busy ? ' disabled' : '') + '>取消</button>';
-      else act = '<button type="button" class="mini" data-ask="' + r.uid + '"' + (ac.busy ? ' disabled' : '') + '>封鎖</button>';
-      return '<tr' + (flags.length ? ' class="sus"' : '') + '><td>' + (i + 1) + '</td><td>' + esc(r.name) + '<br><small style="color:var(--muted)">' + esc(CHAR_NAMES[r.ch] || r.ch) + '</small>' +
+      else if (n >= 3) act = '<span class="tag-ban">已封鎖</span>';
+      else if (ac.pending === 'strike:' + r.uid) act = '<div class="confirm"><small>' + STRIKE_TEXT[n + 1] + '</small><button type="button" class="mini danger" data-strike="' + r.uid + '"' + dis() + '>確定記第 ' + (n + 1) + ' 好球</button>' +
+                                                     '<button type="button" class="mini" data-cancel="1"' + dis() + '>取消</button></div>';
+      else act = '<button type="button" class="mini" data-ask-strike="' + r.uid + '"' + dis() + '>記第 ' + (n + 1) + ' 好球</button>';
+      return '<tr' + (flags.length ? ' class="sus"' : '') + '><td>' + (i + 1) + '</td><td>' + (n ? balls(n) : '') + esc(r.name) + '<br><small style="color:var(--muted)">' + esc(CHAR_NAMES[r.ch] || r.ch) + '</small>' +
              (flags.length ? '<br>' + flags.map(function (f) { return '<span class="flag">' + f + '</span>'; }).join('') : '') + '</td><td>' + num(r.score) + '</td><td>' + num(r.distance) + ' m</td><td>' +
              (r.score / Math.max(1, r.distance)).toFixed(2) + '</td><td>' + acTime(r.at) + '</td><td>' + act + '</td></tr>';
     }).join('');
   }
-  const ids = Object.keys(ac.bans);
+  const ids = Object.keys(ac.cheats).concat(Object.keys(ac.bans).filter(function (u) { return !ac.cheats[u]; }));
   $('ac-bans').innerHTML = ids.length ? ids.map(function (uid) {
-    const b = ac.bans[uid];
-    return '<div class="ban-row"><span>' + esc(b.name || '（沒有名字）') + ' <small>' + (b.score != null ? num(b.score) + ' 分、' + num(b.distance || 0) + ' m' : '') + (b.at ? '　' + esc(String(b.at).slice(0, 10)) : '') + '</small></span>' +
-           '<button type="button" class="mini" data-unban="' + uid + '"' + (ac.busy ? ' disabled' : '') + '>解除封鎖</button></div>';
-  }).join('') : '<p class="note" style="margin:0">目前沒有封鎖任何人。</p>';
+    const c = ac.cheats[uid] || ac.bans[uid] || {}, n = strikesOf(uid);
+    const undoText = !ac.cheats[uid] ? '解除封鎖' : n >= 3 ? '申訴通過：撤回到二好球' : n === 2 ? '撤回一好球（解除暫停）' : '撤回一好球';
+    const undoNote = !ac.cheats[uid] ? '解除封鎖，之前拿掉的成績不會回來' : n >= 3 ? '解除封鎖，變回二好球（暫停不會重新開始）' : n === 2 ? '變回一好球，馬上可以再玩；成績不會回來' : '刪掉這筆紀錄';
+    const act = ac.pending === 'undo:' + uid
+      ? '<div class="confirm"><small>' + undoNote + '</small><button type="button" class="mini danger" data-undo="' + uid + '"' + dis() + '>確定' + undoText + '</button><button type="button" class="mini" data-cancel="1"' + dis() + '>取消</button></div>'
+      : '<button type="button" class="mini" data-ask-undo="' + uid + '"' + dis() + '>' + undoText + '</button>';
+    return '<div class="ban-row"><span>' + balls(n) + esc(c.name || '（沒有名字）') + ' <small>' + cheatStatus(uid) + '</small></span>' + act + '</div>';
+  }).join('') : '<p class="note" style="margin:0">目前沒有人被記好球。</p>';
 }
 
 async function loadAc() {
@@ -345,61 +380,73 @@ async function loadAc() {
   try {
     const t = await u.getIdToken();
     ac.rows = await fsTop(t, ac.board === 'week' ? 'weeks/' + weekKey(Date.now()) : '');
-    let bansOk = true;
-    try { ac.bans = await fsBans(t); } catch (e) { ac.bans = {}; bansOk = false; }
+    let ok = true;
+    try {
+      const res = await Promise.all([fsList(t, 'cheats'), fsList(t, 'bans')]);
+      ac.cheats = res[0]; ac.bans = res[1];
+    } catch (e) { ac.cheats = {}; ac.bans = {}; ok = false; }
     renderAc();
-    acSay(bansOk ? '' : '排行榜讀到了，但讀不到封鎖名單：Firebase 的規則還沒更新（要加上管理員的權限），現在封鎖也會失敗。', !bansOk);
+    acSay(ok ? '' : '排行榜讀到了，但讀不到作弊紀錄：Firebase 的規則還沒更新（要加上 cheats 和管理員的權限），現在記好球也會失敗。', !ok);
   } catch (e) {
     acSay('讀不到排行榜（' + e.message + '）。', true);
   }
 }
 
-async function acBan(uid) {
-  const u = auth.currentUser, row = ac.rows.find(function (r) { return r.uid === uid; });
-  if (!u || !row || ac.busy || uid === ADMIN_UID) return;
-  ac.busy = true; renderAc(); acSay('封鎖中…');
+async function acRun(job, okText) {
+  const u = auth.currentUser;
+  if (!u || ac.busy) return;
+  ac.busy = true; renderAc(); acSay('處理中…');
   try {
-    const t = await u.getIdToken();
-    await fsCommit(t, [
-      { update: { name: DOCS + 'bans/' + uid, fields: { name: { stringValue: row.name }, score: { integerValue: String(row.score) }, distance: { integerValue: String(row.distance) } } },
-        updateTransforms: [{ fieldPath: 'at', setToServerValue: 'REQUEST_TIME' }] },
-      { delete: DOCS + 'scores/' + uid },
-      { delete: DOCS + 'weeks/' + weekKey(Date.now()) + '/scores/' + uid }
-    ]);
+    await fsCommit(await u.getIdToken(), job());
     ac.pending = '';
     ac.busy = false;
     await loadAc();
-    acSay('已封鎖「' + row.name + '」，也從本週和總排行拿掉了。');
+    acSay(okText);
   } catch (e) {
     ac.busy = false; renderAc();
-    acSay(e.message === 'denied' ? '雲端拒絕：Firebase 的規則還沒加上管理員的權限。' : '封鎖失敗（' + e.message + '），請再試一次。', true);
+    acSay(e.message === 'denied' ? '雲端拒絕：Firebase 的規則還沒更新。' : '失敗了（' + e.message + '），請再試一次。', true);
   }
 }
 
-async function acUnban(uid) {
-  const u = auth.currentUser, b = ac.bans[uid];
-  if (!u || ac.busy) return;
-  ac.busy = true; renderAc(); acSay('解除中…');
-  try {
-    const t = await u.getIdToken();
-    await fsCommit(t, [{ delete: DOCS + 'bans/' + uid }]);
-    ac.busy = false;
-    await loadAc();
-    acSay('已解除「' + ((b && b.name) || uid) + '」的封鎖。之前被拿掉的成績不會回來，要重新跑。');
-  } catch (e) {
-    ac.busy = false; renderAc();
-    acSay('解除失敗（' + e.message + '），請再試一次。', true);
-  }
+// 記一好球：照現在是第幾好球決定要做什麼
+function acStrike(uid) {
+  const row = ac.rows.find(function (r) { return r.uid === uid; });
+  if (!row || uid === ADMIN_UID) return;
+  const n = Math.min(3, strikesOf(uid) + 1), wk = weekKey(Date.now());
+  acRun(function () {
+    const fields = { strikes: int(n), name: str(row.name) };
+    fields['s' + n + 'Score'] = int(row.score);
+    fields['s' + n + 'Distance'] = int(row.distance);
+    if (n === 2) fields.until = { timestampValue: new Date(Date.now() + PAUSE_MS).toISOString() };
+    const w = [{ update: { name: DOCS + 'cheats/' + uid, fields: fields }, updateMask: { fieldPaths: Object.keys(fields) },
+                 updateTransforms: [{ fieldPath: 's' + n + 'At', setToServerValue: 'REQUEST_TIME' }] }];
+    if (n >= 2) w.push({ delete: DOCS + 'scores/' + uid }, { delete: DOCS + 'weeks/' + wk + '/scores/' + uid });
+    if (n === 3) w.push({ update: { name: DOCS + 'bans/' + uid, fields: { name: str(row.name), score: int(row.score), distance: int(row.distance) } },
+                          updateTransforms: [{ fieldPath: 'at', setToServerValue: 'REQUEST_TIME' }] });
+    return w;
+  }, '已經幫「' + row.name + '」記第 ' + n + ' 好球。' + ['', '他下次打開遊戲會看到警告。', '他的排行榜成績已經拿掉，暫停 3 天。', '他的帳號已經封鎖。'][n]);
+}
+
+// 撤回一好球（判斷錯了、申訴通過）
+function acUndo(uid) {
+  const c = ac.cheats[uid], n = strikesOf(uid), name = (c || ac.bans[uid] || {}).name || uid;
+  acRun(function () {
+    if (!c) return [{ delete: DOCS + 'bans/' + uid }];
+    if (n >= 3) return [{ update: { name: DOCS + 'cheats/' + uid, fields: { strikes: int(2) } }, updateMask: { fieldPaths: ['strikes'] } }, { delete: DOCS + 'bans/' + uid }];
+    if (n === 2) return [{ update: { name: DOCS + 'cheats/' + uid, fields: { strikes: int(1), until: { timestampValue: new Date().toISOString() } } }, updateMask: { fieldPaths: ['strikes', 'until'] } }];
+    return [{ delete: DOCS + 'cheats/' + uid }];
+  }, !c ? '已經解除「' + name + '」的封鎖。' : '已經幫「' + name + '」撤回一好球，現在是' + ['沒有好球', '一好球', '二好球'][Math.max(0, n - 1)] + '。');
 }
 
 $('ac').addEventListener('click', function (e) {
   const b = e.target.closest('button');
   if (!b || b.disabled) return;
   if (b.hasAttribute('data-board')) { ac.board = b.getAttribute('data-board'); ac.pending = ''; loadAc(); }
-  else if (b.hasAttribute('data-ask')) { ac.pending = b.getAttribute('data-ask'); renderAc(); }
+  else if (b.hasAttribute('data-ask-strike')) { ac.pending = 'strike:' + b.getAttribute('data-ask-strike'); renderAc(); }
+  else if (b.hasAttribute('data-ask-undo')) { ac.pending = 'undo:' + b.getAttribute('data-ask-undo'); renderAc(); }
   else if (b.hasAttribute('data-cancel')) { ac.pending = ''; renderAc(); }
-  else if (b.hasAttribute('data-ban')) acBan(b.getAttribute('data-ban'));
-  else if (b.hasAttribute('data-unban')) acUnban(b.getAttribute('data-unban'));
+  else if (b.hasAttribute('data-strike')) acStrike(b.getAttribute('data-strike'));
+  else if (b.hasAttribute('data-undo')) acUndo(b.getAttribute('data-undo'));
 });
 
 function drawPlats(counts, all) {
