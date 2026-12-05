@@ -80,6 +80,8 @@
                          （操作方式、按鈕位置、音樂開關每台裝置不一樣，不備份）
     沒綁定的玩家，第一次玩完教學後會看到一次提醒（說明不綁定的風險和免責聲明）。網頁版用 Google 的彈出視窗登入；
     iPhone App 裡由 App 原生登入（CloudBridge.swift），再透過 window.webkit.messageHandlers.cloud 傳給這裡
+    同一個帳號同時只能在一台裝置登入（雲端的 sessions/{uid}）：在別台按下綁定，原本那台會自動登出並說明原因；
+    SESSION_POLL_MS 登入中多久檢查一次
     MAX_DPR              devicePixelRatio 上限（省效能）
     MAX_DT               單一影格最長時間差（切換分頁回來時避免瞬移）
     SMOOTH_FRAMES        平滑時間差時參考最近幾幀（0 = 不平滑，直接用瀏覽器給的時間）
@@ -10322,7 +10324,7 @@ function cloudRender() {
   } else if (u) {
     h = '<p class="cloud-ok">✓ 已經綁定 Google 帳號</p>' +
         '<p class="cloud-acct">' + cloudEsc(u.name || 'Google 帳號') + '<small>' + cloudEsc(u.email) + '</small></p>' +
-        '<p>進度會自動備份到雲端。換手機、換電腦時，用這個 Google 帳號登入就能接著玩。</p>' +
+        '<p>進度會自動備份到雲端。換手機、換電腦時，用這個 Google 帳號登入就能接著玩（同時只能在一台裝置登入，新的那台登入後，這台會自動登出）。</p>' +
         '<p class="cloud-state">' + cloudEsc(cloudSyncText()) + '</p>' + msg +
         '<button type="button" class="cloud-btn main" data-act="sync"' + (cloud.busy ? ' disabled' : '') + '>' + (cloud.busy ? '同步中…' : '立即同步') + '</button>' +
         '<button type="button" class="cloud-btn sub" data-act="rank">排行榜・' + (rank.profile && rank.profile.name ? '名字：' + cloudEsc(rank.profile.name) : '取名字') + '</button>' +
@@ -10336,7 +10338,7 @@ function cloudRender() {
         '<li>清除瀏覽器的資料或快取，或用無痕模式玩</li>' +
         '<li>換手機、換電腦，或把 App 刪掉再重新安裝</li>' +
         '<li>瀏覽器自動清除很久沒打開的網站資料（例如 iPhone 的 Safari 超過 7 天沒打開這個網站）</li></ul></div>' +
-        '<p>綁定 Google 帳號後，進度會<b>自動備份到雲端</b>；在任何手機、電腦用同一個 Google 帳號登入，就能接著玩。</p>' + msg +
+        '<p>綁定 Google 帳號後，進度會<b>自動備份到雲端</b>；在任何手機、電腦用同一個 Google 帳號登入，就能接著玩（同時只能在一台裝置登入）。</p>' + msg +
         '<button type="button" class="cloud-btn main" data-act="bind"' + (ready && !cloud.busy ? '' : ' disabled') + '>' +
         (cloud.busy ? '登入中…' : ready ? '<span class="cloud-g">G</span>用 Google 帳號綁定' : '準備中…') + '</button>' +
         '<button type="button" class="cloud-btn sub" data-act="later">' + (cloud.reminder ? '先不要，我了解風險' : '關閉') + '</button>' +
@@ -10426,6 +10428,216 @@ async function cloudLogout() {
   loadWallet(); // 記憶體裡的金幣也清掉，重新整理時才不會又存回去
   location.reload();
 }
+
+/* ------------------------------ 同一個帳號只能一台裝置登入 ------------------------------ */
+// 按下「用 Google 帳號綁定」（登入）時，在雲端的 sessions/{uid} 記下「這台裝置的登入編號」。
+// 已經登入的裝置會在打開遊戲、回到遊戲時，以及每 SESSION_POLL_MS 毫秒（玩的時候也算）看一次：
+// 編號換成別台的，就是別的裝置登入了這個帳號 → 這台馬上登出（不上傳、清掉這台的進度），重新整理後說明原因。
+// 只有「按下綁定」會把登入搶過來；打開遊戲時的自動登入只檢查，所以被登出的裝置不會反過來把新的那台踢掉。
+// 雲端規則另外把關：存檔（players/{uid}）要帶著登入中那台的編號（sid）才寫得進去，被登出的裝置就算沒收到通知也改不了雲端的存檔。
+// 連不上網路、雲端還沒開放 sessions（讀取被拒）時一律不登出，照原本的方式玩。
+// 登入編號是一串隨機的英文數字（和匿名統計的編號不同），雲端只記編號、裝置種類（App／手機／電腦）和時間。
+// 做法：包住 cloudInit、cloudSync、cloudDocBody、anyPanelOpen，不改原本的程式。
+const SESSION_KEY = 'pixelRunnerSession';     // 這台裝置的登入編號（登出也不清掉）
+const SESSION_KICK_KEY = 'pixelRunnerKicked'; // 被別台登入時記下來，重新整理後顯示說明
+const SESSION_POLL_MS = 30000;                // 登入中每幾毫秒檢查一次
+const SESSION_DEVICES = { app: 'iPhone App', mobile: '手機或平板（瀏覽器）', desktop: '電腦（瀏覽器）' };
+const sess = { id: '', ok: false, kicked: false, checking: null, checkedAt: -1e9, claims: 0, view: null };
+
+// 這台裝置的登入編號（第一次用到時產生，存在這台裝置上）
+function sessionId() {
+  if (sess.id) return sess.id;
+  let id = '';
+  try { id = localStorage.getItem(SESSION_KEY) || ''; } catch (err) { /* 讀不到就重做一個 */ }
+  if (!/^[A-Za-z0-9]{20}$/.test(id)) {
+    const abc = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789', r = new Uint8Array(20);
+    crypto.getRandomValues(r);
+    id = Array.prototype.map.call(r, function (b) { return abc.charAt(b % 62); }).join('');
+    try { localStorage.setItem(SESSION_KEY, id); } catch (err) { /* 無法儲存就算了 */ }
+  }
+  sess.id = id;
+  return id;
+}
+
+// 讀雲端上現在登入的是哪一台：{ exists, sid, device, at }
+async function sessionRead(uid) {
+  const r = await rankRest('GET', 'sessions/' + encodeURIComponent(uid), null, true);
+  if (r.status === 404) return { exists: false };
+  if (r.status !== 200 || !r.json) throw cloudErr('http' + r.status);
+  const f = r.json.fields || {};
+  return { exists: true, sid: f.sid ? f.sid.stringValue || '' : '', device: f.device ? f.device.stringValue || '' : '',
+           at: f.at ? Date.parse(f.at.timestampValue) || 0 : 0 };
+}
+
+// 把登入搶到這台（時間由伺服器蓋章）
+async function sessionClaim(uid) {
+  sess.claims++;
+  const r = await rankRest('POST', ':commit', { writes: [{
+    update: { name: RANK_DOC + 'sessions/' + uid,
+              fields: { sid: { stringValue: sessionId() }, device: { stringValue: statsPlatform() } } },
+    updateTransforms: [{ fieldPath: 'at', setToServerValue: 'REQUEST_TIME' }] }] }, true);
+  if (r.status !== 200) throw cloudErr('http' + r.status);
+  sess.ok = true;
+}
+
+// 檢查這台還是不是登入中的那台；claim 為 true（剛按下綁定）就直接搶過來。回傳 false 表示被登出了
+function sessionCheck(claim) {
+  if (sess.kicked) return Promise.resolve(false);
+  if (!cloud.user) return Promise.resolve(true);
+  if (sess.checking && !claim) return sess.checking;
+  const uid = cloud.user.uid, claims = sess.claims;
+  sess.checkedAt = performance.now();
+  const p = (async function () {
+    try {
+      if (claim) { await sessionClaim(uid); return true; }
+      const s = await sessionRead(uid);
+      if (!cloud.user || cloud.user.uid !== uid || sess.claims !== claims) return true; // 等的時候登出了，或這台剛搶過登入
+      if (!s.exists) { await sessionClaim(uid); return true; } // 還沒有人登記（2.1 之前就登入的）：登記這台
+      if (s.sid === sessionId()) { sess.ok = true; return true; }
+      await sessionKick(s);
+      return false;
+    } catch (e) {
+      return true; // 連不上、雲端還沒開放：不登出，下次再查
+    }
+  })();
+  sess.checking = p;
+  p.then(function () { if (sess.checking === p) sess.checking = null; });
+  return p;
+}
+
+// 被別台登入了：不上傳，登出、清掉這台的進度，重新整理後顯示說明
+async function sessionKick(s) {
+  if (sess.kicked) return;
+  sess.kicked = true;
+  try { localStorage.setItem(SESSION_KICK_KEY, JSON.stringify({ device: s.device || '', at: s.at || 0 })); } catch (err) { /* 無法儲存就算了 */ }
+  const provider = cloud.provider;
+  cloud.user = null; // 不再同步、不再上排行榜
+  while (cloud.busy) await new Promise(function (r) { setTimeout(r, 200); }); // 等正在進行的同步結束（雲端會擋下它的上傳）
+  try { await provider.signOut(); } catch (err) { /* 登出失敗也照樣清掉這台裝置的資料 */ }
+  CLOUD_WIPE_KEYS.concat([CLOUD_META_KEY]).forEach(function (k) { try { localStorage.removeItem(k); } catch (err) { /* 略過 */ } });
+  loadWallet(); // 記憶體裡的金幣也清掉，重新整理時才不會又存回去
+  location.reload();
+}
+
+/* ---------- 包住原本的流程 ---------- */
+// 上傳的存檔帶著這台的登入編號（雲端規則用它擋掉被登出的裝置）
+const sessionDocBody0 = cloudDocBody;
+cloudDocBody = function () {
+  const b = sessionDocBody0.apply(this, arguments);
+  b.fields.sid = { stringValue: sessionId() };
+  return b;
+};
+
+// 同步前：按下綁定就搶登入；打開遊戲、回到遊戲（或還沒確認過）先檢查一次
+const sessionSync0 = cloudSync;
+cloudSync = async function (why) {
+  if (sess.kicked) return false;
+  if (cloud.user && !cloud.busy && cloudCanApply()) {
+    if (why === 'bind') await sessionCheck(true);
+    else if (why === 'start' || why === 'resume' || (!sess.ok && why !== 'hidden' && performance.now() - sess.checkedAt > SESSION_POLL_MS)) {
+      if (!(await sessionCheck(false))) return false;
+    } else if (sess.checking && !(await sess.checking)) return false; // 正在檢查（例如切到背景時）：等它查完再同步
+  }
+  const ok = await sessionSync0.apply(this, arguments);
+  if (!ok && cloud.user && cloud.needLogin && !sess.kicked) await sessionCheck(false); // 存檔被雲端擋下：看看是不是別台登入了
+  return ok;
+};
+
+// 啟動時：定時檢查、回到遊戲時檢查；上次是被別台登入而登出的，先說明
+const sessionInit0 = cloudInit;
+cloudInit = function () {
+  const r = sessionInit0.apply(this, arguments);
+  setInterval(function () {
+    if (document.hidden || !cloud.user || sess.kicked || performance.now() - sess.checkedAt < SESSION_POLL_MS) return;
+    sessionCheck(false);
+  }, 5000);
+  document.addEventListener('visibilitychange', function () { if (!document.hidden && cloud.user) sessionCheck(false); });
+  let info = null;
+  try { info = JSON.parse(localStorage.getItem(SESSION_KICK_KEY) || 'null'); } catch (err) { /* 讀不到就不顯示 */ }
+  if (info) sessionShowKicked(info);
+  return r;
+};
+
+// 說明畫面開著時，算是有面板開著（不顯示跳、蹲按鈕，也不跳綁定提醒）
+const sessionAnyPanel0 = anyPanelOpen;
+anyPanelOpen = function () { return !!sess.view || sessionAnyPanel0.apply(this, arguments); };
+
+/* ---------- 「此帳號已在另外一台裝置上登錄」的說明 ---------- */
+function sessionBuildPanel() {
+  const css = document.createElement('style');
+  css.textContent = [
+    '#kick-panel { position: fixed; inset: 0; z-index: 32; display: flex; align-items: center; justify-content: center; box-sizing: border-box;',
+    '  padding: max(12px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(12px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));',
+    '  background: rgba(29, 22, 40, 0.78); touch-action: pan-y; }',
+    '#kick-panel[hidden] { display: none; }',
+    '.kick-who { background: #fff; border: 2px solid #3d3552; padding: 6px 10px; font-weight: 700; }',
+    '.kick-who small { display: block; font-weight: 400; color: #6b6485; }',
+    '.kick-mail { display: flex; align-items: center; gap: 8px; margin: 4px 0 10px; }',
+    '.kick-mail span { flex: 1; min-width: 0; font: 700 15px "Courier New", Menlo, monospace; background: #fff; border: 2px solid #3d3552; padding: 5px 8px;',
+    '  word-break: break-all; -webkit-user-select: all; user-select: all; }',
+    '.kick-mail .cloud-btn { width: auto; margin: 0; padding: 6px 10px; white-space: nowrap; }',
+    '.kick-btns { display: flex; gap: 8px; }',
+    '.kick-btns .cloud-btn { flex: 1; white-space: nowrap; }',
+    '.kick-btns .cloud-btn.main { flex: 1.6; }'
+  ].join('\n');
+  document.head.appendChild(css);
+  const box = document.createElement('div');
+  box.id = 'kick-panel';
+  box.hidden = true;
+  box.innerHTML = '<div class="cloud-card" role="alertdialog" aria-modal="true" aria-labelledby="kick-title" aria-describedby="kick-lead">' +
+    '<div class="cloud-head"><b id="kick-title">已經登出</b></div><div class="kick-body"></div></div>';
+  document.body.appendChild(box);
+  box.addEventListener('click', function (e) {
+    const b = e.target.closest('[data-kick]');
+    if (!b) return;
+    const act = b.getAttribute('data-kick');
+    if (act === 'copy') {
+      const done = function (ok) { b.textContent = ok ? '已複製' : '請長按信箱複製'; };
+      try { navigator.clipboard.writeText(CHEAT_APPEAL_EMAIL).then(function () { done(true); }, function () { done(false); }); } catch (err) { done(false); }
+      return;
+    }
+    sessionCloseKicked();
+    if (act === 'login') openCloudPanel(false);
+  });
+  // 畫面開著時，鍵盤不要控制後面的遊戲（Enter、Esc 關閉）
+  window.addEventListener('keydown', function (e) {
+    if (!sess.view) return;
+    e.stopImmediatePropagation();
+    if (e.code === 'Enter' || e.code === 'Escape') sessionCloseKicked();
+  }, true);
+  return box;
+}
+
+function sessionShowKicked(info) {
+  let box = document.getElementById('kick-panel');
+  if (!box) box = sessionBuildPanel();
+  closeAllPanels();
+  releasePointers();
+  sess.view = info;
+  const dev = SESSION_DEVICES[info.device] || '另一台裝置', at = Number(info.at) || 0;
+  box.querySelector('.kick-body').innerHTML =
+    '<p class="cloud-lead" id="kick-lead"><b>此帳號已在另外一台裝置上登錄，如有疑問請更改帳號密碼或聯繫客服。</b></p>' +
+    '<p class="kick-who">登錄的裝置：' + cloudEsc(dev) + (at ? '<small>' + maintDay(at) + ' ' + maintHM(at) + '（台灣時間）</small>' : '') + '</p>' +
+    '<p>同一個帳號同時只能在一台裝置上玩。這台裝置上的進度已經清除，雲端的備份還在：在這台重新登入就會回來（另一台裝置會被登出）。</p>' +
+    '<div class="kick-btns"><button type="button" class="cloud-btn main" data-kick="login"><span class="cloud-g">G</span>重新登入</button>' +
+    '<button type="button" class="cloud-btn sub" data-kick="ok">知道了</button></div>' +
+    '<p class="cloud-fine">不是你自己登錄的話：帳號密碼就是你的 Google 帳號密碼，請到 Google 帳戶的「安全性」更改；有問題也可以寫信給客服：</p>' +
+    '<div class="kick-mail"><span>' + cloudEsc(CHEAT_APPEAL_EMAIL) + '</span><button type="button" class="cloud-btn sub" data-kick="copy">複製信箱</button></div>';
+  box.hidden = false;
+}
+
+function sessionCloseKicked() {
+  sess.view = null;
+  try { localStorage.removeItem(SESSION_KICK_KEY); } catch (err) { /* 略過 */ }
+  const box = document.getElementById('kick-panel');
+  if (box) box.hidden = true;
+}
+
+NEWS_NOTICES.splice(1, 0, { id: 'one-device-login', title: '一個帳號只能一台裝置登入',
+  text: '為了保護大家的帳號和進度，同一個 Google 帳號同時只能在一台裝置上登入（iPhone App、手機、平板、電腦各算一台）。',
+  points: ['在別的裝置登入後，原本那台會自動登出，並顯示「此帳號已在另外一台裝置上登錄」',
+           '進度都在雲端，不會不見；想回原本那台玩，重新登入就好（換成另一台被登出）',
+           '沒有在別的裝置登入卻被登出：請更改 Google 帳號的密碼，或寫信到 ' + CHEAT_APPEAL_EMAIL + ' 聯繫客服'] });
 
 /* ------------------------------ 進度搬家 ------------------------------ */
 // 從舊網址（例如以前的分享連結）搬過來時，舊網站會開這個網站，並把存檔放在網址的 #import= 後面
