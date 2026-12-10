@@ -57,6 +57,23 @@
                          endless 無盡模式、daily 每日任務、story 開場故事）、button 按鈕文字、color 左邊色條、ver 哪一版加的；
                          start／end（'YYYY-MM-DD'，可省略）是限時活動的期間：還沒開始、已經結束的都不顯示
     出新版本時：在 NEWS_UPDATES 最上面加一筆；有新活動就在 NEWS_EVENTS 加一筆，ver 寫新的版本號
+  ◆ 線上對戰（左上角「對戰」，或按 V）
+    PVP_RACE_M           競速賽要跑幾公尺；PVP_STUN 競速賽撞到停幾秒；PVP_LATE_FINISH 有人到終點後另一個人最多再跑幾秒
+    PVP_SURVIVAL_MAX     生存賽最長幾秒
+    PVP_VER              對戰的版本：規則或路線算法改了就加 1（不同版本的玩家不會配在一起）
+    連線用 Firebase Realtime Database（安全規則：release-notes/pvp/rtdb-rules.json）；App 由 CloudBridge → PvpNet.swift 代為連線
+  ◆ Boss 戰復活（Boss 戰被打中、沒有護盾時跳出「要復活嗎？」）
+    REVIVE_MAX           每場 Boss 戰最多復活幾次
+    REVIVE_PRICES        用金幣復活：第 1 次、第 2 次各要幾枚
+    REVIVE_WORD_TRIES    英文單字挑戰（免費復活）有幾次機會；REVIVE_WORD_SECONDS 有幾秒
+    REVIVE_CHOOSE_SECONDS「要復活嗎？」選單給幾秒選，時間到就結束這場
+    REVIVE_WORDS         單字：jh 國中程度（第 1 次復活）、sh 高中程度（第 2 次），每個寫「英文|中文|詞性」
+    REVIVE_GRACE         復活後重新倒數，開打後幾秒內撞到不算
+    用說的：網頁用瀏覽器的語音辨識；App 由 SpeechBridge.swift 代為辨識（要麥克風和語音辨識權限）
+  ◆ 分享成績（無盡模式結束、關卡通關、打倒 Boss 時，卡片右下方的「分享成績」）
+    SHARE_URL            成績圖、分享文字裡的遊戲網址
+    SHARE_W、SHARE_H     成績圖的大小（1080×1350）；SHARE_BTN_H 按鈕高度
+    App 由 ShareBridge.swift 打開 iOS 的分享選單；網頁用瀏覽器的分享，另外可以存圖片、複製文字
   ◆ 系統維護與重要通知
     MAINT                每週定期維護：weekday 星期幾（0 是星期日）、hour／minute 幾點開始、minutes 維護多久、
                          warnMinutes 提前幾分鐘提醒、tz 時區（台灣 8）。維護中畫面顯示「系統維護中」和倒數，
@@ -1635,7 +1652,7 @@ function startGame() {
   runCoins = 0;
   runStats = newRunStats();
   lastResult = null;
-  if (mode === 'endless' && !tutorial) rankStartRun(); // 排行榜：開起跑單（反作弊）
+  if (mode === 'endless' && !tutorial && !pvp.run) rankStartRun(); // 排行榜：開起跑單（反作弊）；對戰不算
   juice.prevBest = hiScore; // 這一局要超過的紀錄
   nearMiss.chain = 0;
   nearMiss.popups.length = 0;
@@ -1677,7 +1694,8 @@ function startGame() {
   player.shieldReady = stats.shield;
   player.shieldTimer = 0;
   player.flash = 0;
-  useOwnedItems();  // 把買好的道具拿出來用
+  if (pvp.run) pvpNoItems(); // 線上對戰：商店的道具這一局不使用（留到下一局）
+  else useOwnedItems();  // 把買好的道具拿出來用
 }
 
 // 結束這一局（撞到了）：記下時間（用來計算重來的等待）、更新無盡模式的最高分並存好金幣
@@ -1690,12 +1708,13 @@ function endGame() {
   haptic('heavy');
   const pc = stylePalette(character), cols = Object.keys(pc).map(function (k) { return pc[k]; });
   burst(playerX + STAND_W / 2, groundY - player.y - STAND_H / 2, 26, { speed: 220, life: 0.8, size: 5, gravity: 520, drag: 0.8, colors: cols });
-  if (mode === 'endless' && !tutorial && juice.prevBest > 0 && Math.floor(score) > juice.prevBest) { // 破紀錄：放煙火
+  if (mode === 'endless' && !tutorial && !pvp.run && juice.prevBest > 0 && Math.floor(score) > juice.prevBest) { // 破紀錄：放煙火
     juice.overRecord = true;
     celebrate(2.8);
     setTimeout(playClearSound, 250);
     setTimeout(function () { haptic('success'); }, 250);
   }
+  if (pvp.run) { saveWallet(); pvpOut(); return; } // 線上對戰：出局（不算最高分、排行榜、每日任務）
   if (mode === 'endless') hiScore = Math.max(hiScore, Math.floor(score));
   if (mode === 'endless' && !tutorial) rankRecordRun(Math.floor(score), Math.floor(distance / RANK_UNITS_PER_M)); // 排行榜
   saveWallet();
@@ -3394,7 +3413,7 @@ function controlAt(x, y) {
 
 // 有沒有開著任何面板
 function anyPanelOpen() {
-  return pickerOpen || shopOpen || levelPanelOpen || dailyOpen || settingsOpen || cloud.open || rank.open || ach.open || style.open || !!news;
+  return pickerOpen || shopOpen || levelPanelOpen || dailyOpen || settingsOpen || cloud.open || rank.open || ach.open || style.open || pvp.open || !!news;
 }
 
 // 畫面上要不要顯示跳、蹲按鈕（操作方式是「按鈕」、而且沒有開著面板時）
@@ -3561,9 +3580,12 @@ function onPress() {
     if (mode !== 'boss') jump();      // Boss 戰要先倒數，不會一開始就跳
   } else if (state === 'running') {
     if (boss && boss.countdown > 0) return; // 倒數時不能跳
+    if (pvp.run && (pvp.phase !== 'run' || pvp.stun > 0)) return; // 線上對戰：倒數、撞到停下來時不能跳
     if (player.onGround && !player.duckHeld) jump();
     else if (!player.onGround && !player.duckHeld && player.airJumpsLeft > 0) airJump();
     else player.jumpBuffer = JUMP_BUFFER;
+  } else if (pvp.run) {
+    pvpOpenPanel(); // 線上對戰：跑完了，打開對戰的面板（等對手、看結果）
   } else if (performance.now() - overAt >= RESTART_DELAY * 1000) {
     // 通關或打倒 Boss 後進入下一個（最後一個就再玩一次）；失敗或無盡模式就重來
     if (state === 'clear' && stageIndex() < stageCount() - 1) selectStage(stageIndex() + 1);
@@ -3675,6 +3697,7 @@ function onPointerDown(clientX, clientY) {
       if (x >= rb.x - 4 && x <= rb.x + rb.w + 4 && y >= rb.y - 4 && y <= rb.y + rb.h + 4) { openRankPanel(); return true; }
       const ab = achButtonRect(); // 「成就」按鈕
       if (x >= ab.x - 4 && x <= ab.x + ab.w + 4 && y >= ab.y - 4 && y <= ab.y + ab.h + 4) { openAchPanel(); return true; }
+      if (pvpButtonTap(x, y)) return true; // 「對戰」按鈕
     }
     const tab = modeTabAt(x, y);
     if (tab) {
@@ -3787,6 +3810,7 @@ function handleKeyDown(e) {
     if (e.code === 'KeyR' && !cutscene && !guide && !tutorial) { e.preventDefault(); openRankPanel(); return; }
     if (e.code === 'KeyA' && !cutscene && !guide && !tutorial) { e.preventDefault(); openAchPanel(); return; }
     if (e.code === 'KeyW' && !cutscene && !guide && !tutorial) { e.preventDefault(); openStylePanel(); return; }
+    if (e.code === 'KeyV' && !cutscene && !guide && !tutorial) { e.preventDefault(); pvpOpenPanel(); return; }
     if (e.code === 'KeyT') { e.preventDefault(); setMode(mode === 'endless' ? 'level' : mode === 'level' ? 'boss' : 'endless'); return; }
     if (e.code === 'KeyL' && mode !== 'endless') {
       e.preventDefault();
@@ -4030,6 +4054,7 @@ function update(dt) {
     updateCountdown(dt);
     return;
   }
+  if (pvp.run && pvpHold(dt)) return; // 線上對戰：開跑前的倒數、撞到停下來時，場上靜止
 
   // 速度與分數會乘上角色的倍率；關卡模式用這一關自己的速度設定，Boss 戰速度固定
   const stats = character.stats;
@@ -4078,6 +4103,9 @@ function update(dt) {
   if (tutorial) {
     updateTutorial(dt, dx); // 練習：照教學的步驟放障礙物
     if (!tutorial || state !== 'running') return; // 剛結束練習
+  } else if (pvp.run) {
+    pvpUpdateRun(); // 線上對戰：照兩個人一樣的路線放障礙物和金幣
+    if (state !== 'running') return; // 剛跑到終點、時間到
   } else if (L) {
     updateLevel();
     if (state !== 'running') return; // 剛抵達終點
@@ -4101,6 +4129,7 @@ function update(dt) {
     if (tutorial) tutorialHit(hit);           // 練習時撞到不會結束，重來這一步
     else if (player.shieldReady) useShield(hit);   // 先用角色自己的龜殼（會恢復）
     else if (player.bubble) popBubble(hit);   // 再用買來的泡泡護盾
+    else if (pvp.run && pvp.mode === 'race') pvpStun(hit); // 線上對戰的競速賽：停 2 秒再繼續
     else endGame();
   }
 }
@@ -5590,7 +5619,7 @@ function drawCardButtons(layout) {
 
 // 畫待機、失敗、通關時的提示卡片：模式分頁、標題、兩行說明、按鈕列、目前角色的能力
 function drawOverlay() {
-  if (state === 'running') return;
+  if (state === 'running' || pvp.run) return; // 線上對戰跑完時用對戰的面板，不畫選單卡片
   const layout = overlayLayout();
   const cx = layout.cardX + layout.cardW / 2, textW = layout.cardW - 16;
   ctx.globalAlpha = 0.92;
@@ -5757,8 +5786,9 @@ function drawShopPanel() {
 
 // 畫關卡的終點門：兩根柱子和黑白格子橫幅（關卡模式、開始之後才畫）
 function drawFinishGate() {
-  if (mode !== 'level' || !plan || state === 'idle') return;
-  const x = LEVELS[levelIndex].length - distance + playerX + 20; // 門的中心；主角身體中間碰到門就算抵達
+  const race = pvp.run && pvp.mode === 'race'; // 線上對戰的競速賽也有終點
+  if (!race && (mode !== 'level' || !plan || state === 'idle')) return;
+  const x = (race ? PVP_RACE_UNITS : LEVELS[levelIndex].length) - distance + playerX + 20; // 門的中心；主角身體中間碰到門就算抵達
   if (x > viewW + 50 || x < -50) return;
   const top = groundY - 96, ink = theme.line || COLOR_INK;
   fillBox(x - 32, top, 5, 96, ink);
@@ -6055,6 +6085,7 @@ function draw() {
   drawBossOrbs();
   drawBoss();
   drawDashLines();
+  drawPvpGhost(); // 線上對戰：對手的影子（畫在主角後面）
   drawPlayer();
   drawTicketPopup();
   drawBubble();
@@ -6075,6 +6106,7 @@ function draw() {
   drawBossHud();
   drawCountdown();
   drawBossAnnounce();
+  drawPvpHud(); // 線上對戰：雙方距離、倒數
   if (layoutEdit) { // 調整按鈕位置時只畫遊戲畫面和調整用的東西
     drawLayoutEdit();
     return;
@@ -6088,6 +6120,7 @@ function draw() {
   drawNewsButton();
   drawRankButton();
   drawAchButton();
+  drawPvpButton();
   drawPickerPanel();
   drawShopPanel();
   drawLevelPanel();
@@ -6151,8 +6184,9 @@ function frame(now) {
   maintCheck(); // 系統維護：進入時擋住遊戲，結束時恢復
   cheatFrame(); // 防作弊三好球：讀雲端的紀錄，跳警告；暫停中、封鎖時擋住遊戲
   if (juice.stop > 0) juice.stop = Math.max(0, juice.stop - dt); // 撞到時停一下下（畫面還是會畫）
-  else update(dt * gameTimeScale); // 直向時整個遊戲慢一點（跳躍、速度、Boss 攻擊一起慢）
+  else update(dt * (pvp.run ? 1 : gameTimeScale)); // 直向時整個遊戲慢一點；線上對戰時兩個人要一樣快
   updateAmbient(dt);
+  pvpFrame(dt); // 線上對戰：開跑、送出位置、看對手跑完了沒
   updateJuice(dt);
   updateAchToasts(dt);
   updateNearMiss(dt);
@@ -6195,6 +6229,7 @@ function closeAllPanels() {
   if (rank.open) closeRankPanel();
   if (ach.open) closeAchPanel();
   if (style.open) closeStylePanel();
+  if (pvp.open) pvpHidePanel(); // 只是藏起來（不會離開對戰）
 }
 
 // 開始播開場動畫；firstRun 為 true 時，播完接著練習和遊戲說明
@@ -7286,6 +7321,17 @@ function drawGuide() {
 // 「活動」列出現在可以玩的活動（含進度和去玩的按鈕），「更新內容」列出每一版新增和修正了什麼。
 // 出新版本時：在 NEWS_UPDATES 最上面加一筆（GAME_VERSION 自動跟著變），有新活動就在 NEWS_EVENTS 加一筆
 const NEWS_UPDATES = [
+  { ver: '2.1', date: '2026-12-10', title: '線上對戰與 Boss 復活',
+    added: ['線上對戰：和世界各地的玩家即時比賽！按畫面左上角的「對戰」（或按 V）',
+            '兩種玩法：競速賽（先跑到 1000 公尺的人贏，撞到停 2 秒）、生存賽（比誰跑得最遠，撞到就出局）',
+            '比時間（生存賽比距離）、分數、金幣三項，贏比較多項的人獲勝；比完可以「再戰一場」',
+            '快速配對：和全世界的玩家配在一起；建立房間：把 5 碼的房間代碼告訴朋友，一起對戰',
+            '對手會以半透明的影子出現在畫面上，跑出畫面時邊緣會顯示他在前面還是後面多遠',
+            '不用綁定帳號就能玩；綁定 Google 並在「排行」取了名字的玩家，對戰時會顯示自己的名字',
+            'Boss 戰可以復活了！被 Boss 打中時可以選擇復活（10 秒內要選好），每場 Boss 戰最多 2 次（血量不變，重新倒數再開打）',
+            '免費復活：英文單字挑戰。看中文意思、第一個字母和字數，拼出或用說的說出英文單字；3 次機會、30 秒（第 1 次國中程度、第 2 次高中程度）',
+            '也可以用金幣復活：第 1 次 250 枚、第 2 次 500 枚',
+            '分享成績：跑完、過關、打倒 Boss 後，按卡片右下方的「分享成績」，就能把成績圖和遊戲連結分享到 LINE、IG、Threads'] },
   { ver: '2.0', date: '2026-12-03', title: '名字與排行榜',
     added: ['可以取自己的名字（不能和別人重複）：按畫面左上角的「排行」，綁定 Google 帳號後就能取名字',
             '排行榜：無盡模式的最好分數和最遠距離，有「本週」和「總排行」，可以照分數或距離排',
@@ -7356,6 +7402,10 @@ const GAME_VERSION = NEWS_UPDATES[0].ver; // 目前的版本號（最上面那�
 const NEWS_STORAGE_KEY = 'pixelRunnerNews'; // 記住看過哪一版的公告
 
 const NEWS_EVENTS = [
+  { ver: '2.1', go: 'pvp', color: '#e5484d', title: '線上對戰開打！', button: '去對戰',
+    text: '和世界各地的玩家比一場！競速賽看誰先跑到 1000 公尺，生存賽看誰跑得最遠。也可以建立房間，把代碼傳給朋友一起玩。' },
+  { ver: '2.1', go: 'boss', color: '#3f9b5a', title: 'Boss 戰可以復活了！', button: '去挑戰',
+    text: '被 Boss 打中別灰心！每場 Boss 戰可以復活 2 次：答對一個英文單字就能免費復活（打字或用說的都可以），也可以用金幣復活（第 1 次 250 枚、第 2 次 500 枚）。' },
   { ver: '2.0', go: 'endless', color: '#3a4266', title: '月光下的秘密', button: '去找找',
     text: '聽說有一位朋友，只在月亮出來的晚上才會現身……遊戲裡還藏了好幾個小彩蛋，好奇的話到處點點看吧！' },
   { ver: '2.0', go: 'style', color: '#8a3ffc', title: '造型商店開張！', button: '看造型',
@@ -7449,7 +7499,7 @@ function setNewsTab(tab) {
 
 // 「公告」按鈕要不要顯示：不在遊玩中、沒有開著動畫、練習、說明、調整按鈕時
 function newsButtonVisible() {
-  return state !== 'running' && !cutscene && !tutorial && !guide && !layoutEdit && !news;
+  return state !== 'running' && !pvp.run && !cutscene && !tutorial && !guide && !layoutEdit && !news;
 }
 
 // 「公告」按鈕的位置：左上角；卡片擋到時（手機橫向，卡片在最上面）改放在右上角分數的下面
@@ -7529,6 +7579,7 @@ function newsGo(ev) {
   closeNews();
   if (ev.go === 'daily') { dailyOpen = true; ensureDaily(); return; }
   if (ev.go === 'rank') { openRankPanel(); return; }
+  if (ev.go === 'pvp') { pvpOpenPanel(); return; }
   if (ev.go === 'ach') { openAchPanel(); return; }
   if (ev.go === 'style') { openStylePanel(); return; }
   if (ev.go === 'story') { startCutscene(false); return; }
@@ -8085,6 +8136,1022 @@ onPress = function () {
   if (cheat.view) return;
   return cheatOnPress0.apply(this, arguments);
 };
+
+/* ------------------------------ Boss 戰復活 ------------------------------ */
+// Boss 戰被打中（沒有護盾）時先不結束：畫面停住，跳出「要復活嗎？」。每場 Boss 戰最多復活 REVIVE_MAX 次：
+//   英文單字挑戰（免費）：看中文意思、第一個字母和字數，拼出或說出英文單字；REVIVE_WORD_TRIES 次機會、REVIVE_WORD_SECONDS 秒
+//     第 1 次復活出國中程度的單字，第 2 次出高中程度的單字
+//   用金幣：第 1 次 REVIVE_PRICES[0]、第 2 次 REVIVE_PRICES[1] 枚
+//   不用了：照原本的方式結束（挑戰失敗）
+//   選單只給 REVIVE_CHOOSE_SECONDS 秒選，時間到就當作「不用了」（單字挑戰沒過時，看答案＋回選單也一起算這 10 秒）
+// 復活後：場上的攻擊全部清掉，重新倒數 3、2、1、GO 再繼續打（Boss 的血量不變），開打後 REVIVE_GRACE 秒內撞到不算。
+// 只在 Boss 戰（含聖誕 Boss）；無盡模式（排行榜）、關卡、練習、線上對戰都不能復活。
+// 做法：包住 startGame、update、endGame、updateMusic、onPress，不改原本的程式，所以和對戰、12/17、聖誕的更新先後都可以。
+const REVIVE_MAX = 2;              // 每場 Boss 戰最多復活幾次
+const REVIVE_PRICES = [250, 500];  // 第幾次復活要幾枚金幣
+const REVIVE_WORD_TRIES = 3;       // 單字挑戰有幾次機會
+const REVIVE_WORD_SECONDS = 30;    // 單字挑戰的時間
+const REVIVE_CHOOSE_SECONDS = 10;  // 「要復活嗎？」選單給幾秒選，時間到就結束這場
+const REVIVE_GRACE = 1.5;          // 復活後開打的幾秒內撞到不算
+const revive = { used: 0, open: false, view: '', grace: 0, wordFailed: false, word: null, tries: 0, deadline: 0, chooseDeadline: 0, msg: '', bad: false,
+                 listening: false, sr: null, holdAt: 0, heardAt: 0, bags: { jh: [], sh: [] }, shownSec: -1 };
+
+// 單字：英文｜中文意思｜詞性。jh 國中程度（第 1 次復活），sh 高中程度（第 2 次復活）。
+// 題目會顯示第一個字母和字數，所以中文有兩種說法也不會搞混
+const REVIVE_WORDS = {
+  jh: ('apple|蘋果|名 banana|香蕉|名 bread|麵包|名 candy|糖果|名 chicken|雞；雞肉|名 cookie|餅乾|名 dumpling|餃子|名 hamburger|漢堡|名 ' +
+       'juice|果汁|名 lemon|檸檬|名 pizza|披薩|名 sandwich|三明治|名 tomato|番茄|名 water|水|名 watermelon|西瓜|名 breakfast|早餐|名 ' +
+       'dinner|晚餐|名 bear|熊|名 dolphin|海豚|名 elephant|大象|名 giraffe|長頸鹿|名 kangaroo|袋鼠|名 lion|獅子|名 monkey|猴子|名 ' +
+       'penguin|企鵝|名 rabbit|兔子|名 snake|蛇|名 tiger|老虎|名 turtle|烏龜|名 zebra|斑馬|名 spider|蜘蛛|名 butterfly|蝴蝶|名 ' +
+       'classroom|教室|名 eraser|橡皮擦|名 homework|回家作業|名 library|圖書館|名 notebook|筆記本|名 pencil|鉛筆|名 student|學生|名 ' +
+       'teacher|老師|名 dictionary|字典|名 bridge|橋|名 castle|城堡|名 garden|花園|名 hospital|醫院|名 kitchen|廚房|名 market|市場|名 ' +
+       'museum|博物館|名 station|車站|名 supermarket|超級市場|名 umbrella|雨傘|名 window|窗戶|名 computer|電腦|名 camera|相機|名 ' +
+       'bicycle|腳踏車|名 airport|機場|名 cloud|雲|名 flower|花|名 forest|森林|名 island|島嶼|名 mountain|山|名 ocean|海洋|名 ' +
+       'rainbow|彩虹|名 river|河流|名 star|星星|名 moon|月亮|名 summer|夏天|名 winter|冬天|名 birthday|生日|名 holiday|假日|名 ' +
+       'weekend|週末|名 brother|兄弟|名 doctor|醫生|名 farmer|農夫|名 friend|朋友|名 grandmother|祖母；奶奶|名 police|警察|名 ' +
+       'sister|姊妹|名 singer|歌手|名 finger|手指|名 mouth|嘴巴|名 shoulder|肩膀|名 tooth|牙齒|名 music|音樂|名 money|錢|名 ' +
+       'question|問題|名 number|數字|名 picture|圖畫；照片|名 dream|夢|名 game|遊戲|名 angry|生氣的|形 beautiful|美麗的|形 busy|忙碌的|形 ' +
+       'dangerous|危險的|形 delicious|美味的|形 difficult|困難的|形 famous|有名的|形 happy|快樂的|形 heavy|重的|形 hungry|飢餓的|形 ' +
+       'important|重要的|形 quiet|安靜的|形 thirsty|口渴的|形 tired|疲倦的|形 yellow|黃色的|形 purple|紫色的|形 answer|回答|動 ' +
+       'believe|相信|動 dance|跳舞|動 forget|忘記|動 laugh|笑|動 listen|聽|動 remember|記得|動 swim|游泳|動 travel|旅行|動 write|寫|動').split(' '),
+  sh: ('adventure|冒險|名 ancient|古代的|形 attack|攻擊|動 balance|平衡|名 brave|勇敢的|形 celebrate|慶祝|動 challenge|挑戰|名 ' +
+       'champion|冠軍|名 confident|有自信的|形 courage|勇氣|名 crystal|水晶|名 culture|文化|名 curious|好奇的|形 decision|決定|名 ' +
+       'defeat|打敗|動 defend|保衛；防守|動 disappear|消失|動 discover|發現|動 emotion|情緒|名 enemy|敵人|名 energy|能量|名 ' +
+       'engine|引擎|名 environment|環境|名 escape|逃脫|動 experience|經驗|名 explore|探索|動 failure|失敗|名 festival|節慶|名 ' +
+       'freedom|自由|名 galaxy|銀河|名 generous|慷慨的|形 gather|聚集|動 government|政府|名 harvest|收穫|名 history|歷史|名 ' +
+       'honest|誠實的|形 imagine|想像|動 invent|發明|動 journey|旅程|名 kingdom|王國|名 knowledge|知識|名 language|語言|名 ' +
+       'machine|機器|名 magic|魔法|名 monster|怪物|名 mystery|謎；神祕的事|名 nervous|緊張的|形 opportunity|機會|名 patient|有耐心的|形 ' +
+       'planet|行星|名 polite|有禮貌的|形 practice|練習|名 protect|保護|動 puzzle|謎題；拼圖|名 receive|收到|動 recover|恢復|動 ' +
+       'repeat|重複|動 respect|尊重|動 reward|獎賞|名 rocket|火箭|名 science|科學|名 secret|祕密|名 shadow|影子|名 signal|訊號|名 ' +
+       'silent|沉默的|形 strength|力量|名 success|成功|名 surprise|驚喜|名 survive|存活|動 temperature|溫度|名 thunder|雷|名 ' +
+       'tradition|傳統|名 treasure|寶藏|名 victory|勝利|名 volunteer|志工|名 weapon|武器|名 wisdom|智慧|名 competition|比賽；競爭|名 ' +
+       'battery|電池|名 customer|顧客|名 direction|方向|名 equipment|設備|名 pollution|污染|名 population|人口|名 quality|品質|名 ' +
+       'solution|解決辦法|名 technology|科技|名 universe|宇宙|名 vacation|假期|名').split(' ')
+};
+const REVIVE_POS = { 名: '名詞', 動: '動詞', 形: '形容詞' };
+
+// 從這一級的單字裡抽一個（整副洗好依序抽，抽完再洗，才不會一直出同一個）
+function reviveNextWord(level) {
+  const bag = revive.bags[level];
+  if (!bag.length) {
+    const all = REVIVE_WORDS[level].slice();
+    for (let i = all.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); const t = all[i]; all[i] = all[j]; all[j] = t; }
+    bag.push.apply(bag, all);
+  }
+  const p = bag.pop().split('|');
+  return { en: p[0], zh: p[1], pos: REVIVE_POS[p[2]] || '' };
+}
+
+function reviveNorm(s) { return String(s || '').toLowerCase().replace(/[^a-z]/g, ''); }
+
+// 說的、打的答案對不對：整句去掉空白標點相同，或其中一個字相同（例如聽成 "an apple"、或一個一個字母念出來 "A P P L E"）
+function reviveMatch(texts, word) {
+  for (let i = 0; i < texts.length; i++) {
+    const t = String(texts[i] || '');
+    if (reviveNorm(t) === word) return true;
+    const parts = t.toLowerCase().split(/[^a-z]+/);
+    for (let j = 0; j < parts.length; j++) if (parts[j] === word) return true;
+  }
+  return false;
+}
+
+// 現在可不可以復活
+function reviveCan() {
+  return state === 'running' && mode === 'boss' && !!boss && !boss.scripted && !tutorial && boss.hp > 0 && !(boss.defeat > 0) &&
+         !(typeof pvp !== 'undefined' && pvp && pvp.run) && revive.used < REVIVE_MAX;
+}
+function revivePrice() { return REVIVE_PRICES[Math.min(revive.used, REVIVE_PRICES.length - 1)]; }
+function reviveSpeechNative() { return !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.speech); }
+function reviveSpeechOk() { return reviveSpeechNative() || !!(window.SpeechRecognition || window.webkitSpeechRecognition); }
+
+/* ---------- 包住原本的流程 ---------- */
+const reviveStartGame0 = startGame;
+startGame = function () {
+  revive.used = 0;
+  revive.grace = 0;
+  reviveClose();
+  return reviveStartGame0.apply(this, arguments);
+};
+
+// 被打中、沒有護盾：可以復活就先停住、問要不要復活；復活後的保護時間內撞到不算
+const reviveEndGame0 = endGame;
+endGame = function () {
+  if (revive.open) return;
+  if (revive.grace > 0 && state === 'running' && mode === 'boss') return;
+  if (reviveCan()) { reviveOffer(); return; }
+  return reviveEndGame0.apply(this, arguments);
+};
+
+// 問要不要復活時，場上完全停住；復活後倒數完才開始算保護時間
+const reviveUpdate0 = update;
+update = function (dt) {
+  if (revive.open) { reviveTick(); return; }
+  if (revive.grace > 0 && state === 'running' && !(boss && boss.countdown > 0)) revive.grace = Math.max(0, revive.grace - dt);
+  return reviveUpdate0.apply(this, arguments);
+};
+
+// 問要不要復活時，音樂暫停（也免得麥克風聽到音樂）
+const reviveUpdateMusic0 = updateMusic;
+updateMusic = function () {
+  if (!revive.open) return reviveUpdateMusic0.apply(this, arguments);
+  pauseOtherBossBgm(null);
+  if (music.ctx && music.master && music.level !== 0) {
+    music.level = 0;
+    music.master.gain.setTargetAtTime(0, music.ctx.currentTime, 0.08);
+  }
+};
+
+// 面板開著時，「按下」（跳、開始）一律不動作
+const reviveOnPress0 = onPress;
+onPress = function () {
+  if (revive.open) return;
+  return reviveOnPress0.apply(this, arguments);
+};
+
+/* ---------- 復活的流程 ---------- */
+function reviveOffer() {
+  revive.open = true;
+  revive.view = 'hit';
+  revive.wordFailed = false;
+  revive.msg = '';
+  // 和原本撞到一樣：震一下、閃一下、角色的碎片噴出來，停一下再跳出面板
+  shakeScreen(7, 0.45);
+  flashScreen('#ffffff', 0.18);
+  haptic('heavy');
+  const pc = stylePalette(character), cols = Object.keys(pc).map(function (k) { return pc[k]; });
+  burst(playerX + STAND_W / 2, groundY - player.y - STAND_H / 2, 18, { speed: 200, life: 0.7, size: 5, gravity: 520, drag: 0.8, colors: cols });
+  releasePointers();
+  setTimeout(function () {
+    if (revive.open && revive.view === 'hit') { revive.view = 'choose'; reviveChooseStart(); reviveRender(); }
+  }, 650);
+}
+
+// 復活：清掉場上的攻擊、重新倒數，再繼續打
+function reviveResume() {
+  reviveStopListen();
+  revive.used++;
+  revive.open = false;
+  revive.view = '';
+  reviveHide();
+  if (!boss) return;
+  obstacles = [];
+  boss.pending = [];
+  boss.beams = [];
+  boss.orbs = [];
+  boss.lastBeamStart = -1e9;
+  boss.nextSlot = boss.time + 1.6;
+  boss.nextOrb = boss.nextSlot + 1.6;
+  boss.countdown = BOSS_COUNTDOWN;
+  boss.beeped = -1;
+  boss.go = 0;
+  player.y = 0;
+  player.vy = 0;
+  player.onGround = true;
+  player.jumpBuffer = 0;
+  player.duckHeld = false;
+  player.airJumpsLeft = character.stats.airJumps;
+  player.flash = BOSS_COUNTDOWN + REVIVE_GRACE;
+  revive.grace = REVIVE_GRACE;
+  runStats.hits++;
+  flashScreen('#fff6c2', 0.3);
+  burst(playerX + STAND_W / 2, groundY - STAND_H / 2, 30, { speed: 160, life: 0.9, size: 4, gravity: -60, drag: 1.2, colors: ['#ffd23f', '#fff4b0', '#ffffff'] });
+  playClearSound();
+  haptic('success');
+}
+
+// 不復活：照原本的方式結束
+function reviveQuit() {
+  reviveStopListen();
+  revive.open = false;
+  revive.view = '';
+  reviveHide();
+  reviveEndGame0();
+}
+
+function reviveStartWord() {
+  revive.view = 'word';
+  revive.word = reviveNextWord(revive.used === 0 ? 'jh' : 'sh');
+  revive.tries = REVIVE_WORD_TRIES;
+  revive.deadline = performance.now() + REVIVE_WORD_SECONDS * 1000;
+  revive.holdAt = 0;
+  revive.msg = '';
+  revive.bad = false;
+  revive.shownSec = -1;
+  reviveRender();
+  const inp = document.getElementById('rv-in');
+  // 電腦直接可以打字；手機要自己點輸入框（不然鍵盤會擋住題目，想用說的也不方便）
+  if (inp && !(window.matchMedia && window.matchMedia('(pointer: coarse)').matches)) inp.focus();
+}
+
+// 檢查答案（texts：打的字，或聽到的幾種可能）
+function reviveAnswer(texts, spoken) {
+  if (revive.view !== 'word' || !revive.word) return;
+  if (reviveMatch(texts, revive.word.en)) {
+    revive.view = 'right';
+    reviveRender();
+    playOrbSound();
+    haptic('success');
+    setTimeout(function () { if (revive.view === 'right') reviveResume(); }, 1100);
+    return;
+  }
+  revive.tries--;
+  haptic('medium');
+  if (revive.tries <= 0) { reviveWordFail('wrong'); return; }
+  const heard = spoken && texts.length ? '聽到的是「' + String(texts[0]).slice(0, 40) + '」，' : '';
+  revive.msg = heard + '不對喔！還有 ' + revive.tries + ' 次機會';
+  revive.bad = true;
+  reviveRender();
+  const inp = document.getElementById('rv-in');
+  if (inp && !spoken && !(window.matchMedia && window.matchMedia('(pointer: coarse)').matches)) inp.focus();
+}
+
+function reviveWordFail(why) {
+  reviveStopListen();
+  revive.wordFailed = true;
+  revive.view = 'fail';
+  revive.msg = why === 'time' ? '時間到了！' : why === 'skip' ? '' : '三次都沒答對！';
+  reviveChooseStart(); // 看答案、回選單用金幣，一共 10 秒
+  reviveRender();
+}
+
+// 選單的 10 秒倒數從現在開始
+function reviveChooseStart() {
+  revive.chooseDeadline = performance.now() + REVIVE_CHOOSE_SECONDS * 1000;
+  revive.shownSec = -1;
+}
+
+// 每一幀（面板開著時）：更新倒數。單字挑戰時間到就算失敗；選單時間到就結束這場
+function reviveTick() {
+  if (revive.view === 'choose' || revive.view === 'fail') { reviveChooseTick(); return; }
+  if (revive.view !== 'word') return;
+  const left = reviveLeft();
+  if (left <= 0) { reviveWordFail('time'); return; }
+  const sec = Math.ceil(left / 1000);
+  if (sec !== revive.shownSec) {
+    revive.shownSec = sec;
+    const el = document.getElementById('rv-sec');
+    if (el) { el.textContent = sec; el.classList.toggle('rv-hurry', sec <= 10); }
+  }
+  const bar = document.getElementById('rv-bar');
+  if (bar) bar.style.width = Math.max(0, left / (REVIVE_WORD_SECONDS * 10)).toFixed(1) + '%';
+}
+
+function reviveChooseTick() {
+  const left = revive.chooseDeadline - performance.now();
+  if (left <= 0) { reviveQuit(); return; }
+  const sec = Math.ceil(left / 1000);
+  if (sec !== revive.shownSec) {
+    revive.shownSec = sec;
+    const el = document.getElementById('rv-csec');
+    if (el) { el.textContent = sec; el.classList.toggle('rv-hurry', sec <= 3); }
+  }
+  const bar = document.getElementById('rv-cbar');
+  if (bar) bar.style.width = (left / (REVIVE_CHOOSE_SECONDS * 10)).toFixed(1) + '%';
+}
+
+// 單字挑戰還剩幾毫秒
+function reviveLeft() {
+  const now = performance.now();
+  return revive.deadline - (revive.holdAt ? Math.max(revive.holdAt, now - REVIVE_HOLD_MAX) : now);
+}
+
+// 「用說的」：從按下去到麥克風真的開始收音之前，倒數先停住（第一次會跳出麥克風、語音辨識的權限視窗，不該吃掉答題時間）。
+// 最多停 REVIVE_HOLD_MAX 毫秒，免得一直不按權限視窗、慢慢想答案
+const REVIVE_HOLD_MAX = 20000;
+function reviveHold(on) {
+  const now = performance.now();
+  if (on) { if (!revive.holdAt) revive.holdAt = now; return; }
+  if (!revive.holdAt) return;
+  revive.deadline += Math.min(now - revive.holdAt, REVIVE_HOLD_MAX);
+  revive.holdAt = 0;
+}
+
+/* ---------- 用說的 ---------- */
+function reviveListen() {
+  if (revive.view !== 'word') return;
+  if (revive.listening) { reviveStopListen(); reviveRender(); return; }
+  revive.listening = true;
+  revive.msg = '正在聽……請說出英文單字';
+  revive.bad = false;
+  reviveHold(true);
+  reviveRender();
+  if (reviveSpeechNative()) {
+    window.webkit.messageHandlers.speech.postMessage({ op: 'start', lang: 'en-US' });
+    return;
+  }
+  try {
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    const r = new SR(), heard = [];
+    let err = '';
+    r.lang = 'en-US';
+    r.interimResults = false;
+    r.continuous = false;
+    r.maxAlternatives = 5;
+    r.onresult = function (e) {
+      for (let i = 0; i < e.results.length; i++) for (let j = 0; j < e.results[i].length; j++) heard.push(e.results[i][j].transcript);
+    };
+    r.onerror = function (e) { err = e.error || 'error'; };
+    r.onstart = r.onaudiostart = function () { if (revive.sr === r) reviveHold(false); };
+    r.onend = function () { if (revive.sr === r) { revive.sr = null; reviveHeard(heard, heard.length ? '' : (err || 'no-speech')); } };
+    revive.sr = r;
+    r.start();
+  } catch (err) {
+    revive.sr = null;
+    reviveHeard([], 'error');
+  }
+}
+
+function reviveStopListen() {
+  reviveHold(false);
+  if (!revive.listening) return;
+  revive.listening = false;
+  revive.msg = '';
+  if (revive.sr) { const r = revive.sr; revive.sr = null; try { r.abort(); } catch (err) { /* 已經停了 */ } }
+  if (reviveSpeechNative()) window.webkit.messageHandlers.speech.postMessage({ op: 'stop' });
+}
+
+// 聽完了（網頁的語音辨識，或 App 的 SpeechBridge 回傳）：沒聽到不算一次機會
+function reviveHeard(texts, error) {
+  reviveHold(false);
+  if (!revive.listening) return;
+  revive.listening = false;
+  if (revive.view !== 'word') return;
+  if (texts && texts.length) { reviveAnswer(texts, true); return; }
+  revive.msg = error === 'not-allowed' || error === 'service-not-allowed' ? '沒有麥克風權限，請改用打字的（或到設定打開麥克風）' :
+               error === 'network' || error === 'unavailable' ? '現在沒辦法用說的（要連上網路），請改用打字的' :
+               '沒聽清楚，再說一次，或改用打字的';
+  revive.bad = true;
+  reviveRender();
+}
+window.reviveSpeechReady = function () { if (revive.listening) reviveHold(false); }; // App：麥克風開始收音了
+window.reviveSpeechReply = function (res) { reviveHeard((res && res.texts) || [], (res && res.error) || ''); };
+
+/* ---------- 面板 ---------- */
+function reviveBuildPanel() {
+  const css = document.createElement('style');
+  css.textContent = [
+    '#revive-panel { position: fixed; left: 0; right: 0; top: 0; bottom: 0; z-index: 31; display: flex; align-items: center; justify-content: center; box-sizing: border-box;',
+    '  padding: max(10px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(10px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));',
+    '  background: rgba(29, 22, 40, 0.55); touch-action: pan-y; }',
+    '#revive-panel[hidden] { display: none; }',
+    '.rv-card { width: 100%; max-width: 390px; max-height: 100%; overflow-y: auto; -webkit-overflow-scrolling: touch; box-sizing: border-box;',
+    '  padding: 12px 16px 12px; background: #fffaf0; color: #3d3552; border: 3px solid #3d3552; box-shadow: 6px 6px 0 #3d3552;',
+    '  font: 14px/1.5 "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif; }',
+    '.rv-card p { margin: 0 0 8px; }',
+    '.rv-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }',
+    '.rv-head b { font-size: 19px; }',
+    '.rv-hearts { font-size: 12px; color: #6b6485; white-space: nowrap; }',
+    '.rv-hearts i { display: inline-block; width: 11px; height: 11px; margin-left: 3px; border: 2px solid #3d3552; background: #ffd23f; vertical-align: -2px; transform: rotate(45deg); }',
+    '.rv-hearts i.off { background: #e6e0d4; }',
+    '.rv-boss { display: flex; align-items: center; gap: 8px; font-weight: 700; }',
+    '.rv-hp { flex: 1; height: 10px; border: 2px solid #3d3552; background: #fff; }',
+    '.rv-hp i { display: block; height: 100%; background: #e5484d; }',
+    '.rv-btn { display: block; width: 100%; margin: 0 0 8px; padding: 9px 10px; border: 3px solid #3d3552; background: #fff; color: #3d3552; text-align: left;',
+    '  font: 700 16px/1.35 "PingFang TC", "Noto Sans TC", system-ui, sans-serif; cursor: pointer; }',
+    '.rv-btn small { display: block; font-weight: 400; font-size: 12px; color: inherit; opacity: 0.8; }',
+    '.rv-btn.main { background: #3f9b5a; border-color: #2f7a46; color: #fff; box-shadow: 3px 3px 0 #2f7a46; }',
+    '.rv-btn.coin { background: #ffd23f; box-shadow: 3px 3px 0 #b8862f; border-color: #8a6420; }',
+    '.rv-btn.sub { font-size: 14px; padding: 7px 10px; text-align: center; }',
+    '.rv-btn:disabled { opacity: 0.5; cursor: default; box-shadow: none; }',
+    '.rv-btn:focus-visible, .rv-ok:focus-visible, #rv-in:focus { outline: 3px solid #8a3ffc; outline-offset: 2px; }',
+    '.rv-fine { font-size: 12px; color: #6b6485; line-height: 1.45; border-top: 1px dashed #a79fb8; padding-top: 6px; margin: 2px 0 0 !important; }',
+    '.rv-time { font: 800 20px/1 "Courier New", Menlo, monospace; min-width: 2.2em; text-align: right; }',
+    '.rv-time.rv-hurry { color: #d93b40; }',
+    '.rv-bar { height: 6px; background: #e6e0d4; margin: -2px 0 10px; }',
+    '.rv-bar i { display: block; height: 100%; width: 100%; background: #3f9b5a; }',
+    '.rv-cd { display: flex; align-items: center; gap: 6px; margin: -2px 0 8px; font-size: 12px; color: #6b6485; white-space: nowrap; }',
+    '.rv-cd b { font: 800 17px/1 "Courier New", Menlo, monospace; color: #3d3552; min-width: 1.3em; text-align: right; }',
+    '.rv-cd b.rv-hurry { color: #d93b40; }',
+    '.rv-cd .rv-bar { flex: 1; min-width: 40px; margin: 0; }',
+    '.rv-cd .rv-bar i { background: #3d3552; }',
+    '.rv-q { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin-bottom: 4px !important; }',
+    '.rv-zh { font-size: 26px; font-weight: 800; line-height: 1.2; }',
+    '.rv-pos { font-size: 12px; border: 2px solid #3d3552; padding: 0 5px; }',
+    '.rv-hint { font: 700 20px/1.3 "Courier New", Menlo, monospace; letter-spacing: 3px; margin-bottom: 8px !important; }',
+    '.rv-hint small { display: inline-block; white-space: nowrap; font: 12px "PingFang TC", "Noto Sans TC", system-ui, sans-serif; letter-spacing: 0; color: #6b6485; margin-left: 6px; }',
+    '.rv-form { display: flex; gap: 6px; margin: 0 0 8px; }',
+    '#rv-in { flex: 1; min-width: 0; box-sizing: border-box; padding: 8px 10px; border: 3px solid #3d3552; background: #fff; color: #3d3552;',
+    '  font: 700 18px "Courier New", Menlo, monospace; border-radius: 0; -webkit-appearance: none; }',
+    '.rv-ok { padding: 0 14px; border: 3px solid #3d3552; background: #3d3552; color: #fffaf0; font: 700 16px "PingFang TC", "Noto Sans TC", system-ui, sans-serif; cursor: pointer; }',
+    '.rv-mic { text-align: center; }',
+    '.rv-mic.on { background: #e5484d; border-color: #9e2a30; color: #fff; }',
+    '.rv-msg { min-height: 1.5em; font-weight: 700; }',
+    '.rv-msg.bad { color: #c22e33; }',
+    '.rv-shake { animation: rv-shake 0.35s; }',
+    '@keyframes rv-shake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-6px); } 75% { transform: translateX(6px); } }',
+    '.rv-big { font-size: 22px; font-weight: 800; text-align: center; margin: 6px 0 4px !important; }',
+    '.rv-ans { font: 800 26px "Courier New", Menlo, monospace; text-align: center; margin: 0 0 10px !important; }',
+    '.rv-right { color: #2f7a46; }',
+    '#revive-panel.rv-tight .rv-fine, #revive-panel.rv-tight .rv-boss, #revive-panel.rv-tight .rv-hint small { display: none; }',
+    '#revive-panel.rv-tight .rv-card { padding: 8px 12px; }',
+    '#revive-panel.rv-tight .rv-zh { font-size: 20px; }'
+  ].join('\n');
+  document.head.appendChild(css);
+  const box = document.createElement('div');
+  box.id = 'revive-panel';
+  box.hidden = true;
+  box.innerHTML = '<div class="rv-card" role="dialog" aria-modal="true" aria-labelledby="rv-title"></div>';
+  document.body.appendChild(box);
+  box.addEventListener('click', function (e) {
+    const b = e.target.closest('[data-rv]');
+    if (!b || b.disabled) return;
+    const act = b.getAttribute('data-rv');
+    if (act === 'word' && revive.view === 'choose' && !revive.wordFailed) reviveStartWord();
+    else if (act === 'coin' && revive.view === 'choose') {
+      const price = revivePrice();
+      if (wallet < price) return;
+      wallet -= price;
+      saveWallet();
+      reviveResume();
+    } else if (act === 'quit') reviveQuit();
+    else if (act === 'mic') reviveListen();
+    else if (act === 'skip' && revive.view === 'word') reviveWordFail('skip');
+    else if (act === 'back') { revive.view = 'choose'; revive.msg = ''; reviveRender(); }
+  });
+  box.addEventListener('submit', function (e) {
+    e.preventDefault();
+    const inp = document.getElementById('rv-in');
+    if (!inp || !reviveNorm(inp.value)) return;
+    if (revive.listening) reviveStopListen();
+    const v = inp.value;
+    inp.value = '';
+    reviveAnswer([v], false);
+  });
+  // 鍵盤打字時不要控制後面的遊戲（字照樣打得進輸入框）
+  window.addEventListener('keydown', function (e) {
+    if (revive.open) e.stopImmediatePropagation();
+  }, true);
+  // 手機跳出鍵盤時，面板縮到看得到的範圍
+  if (window.visualViewport) {
+    const fit = function () { if (revive.open) reviveFit(); };
+    window.visualViewport.addEventListener('resize', fit);
+    window.visualViewport.addEventListener('scroll', fit);
+  }
+  return box;
+}
+
+function reviveFit() {
+  const box = document.getElementById('revive-panel'), vv = window.visualViewport;
+  if (!box || !vv) return;
+  box.style.top = vv.offsetTop + 'px';
+  box.style.height = vv.height + 'px';
+  box.style.bottom = 'auto';
+  box.classList.toggle('rv-tight', vv.height < 380);
+}
+
+function reviveHide() {
+  const box = document.getElementById('revive-panel');
+  if (box) box.hidden = true;
+  if (document.activeElement && document.activeElement.id === 'rv-in') document.activeElement.blur();
+}
+
+function reviveClose() {
+  if (!revive.open) return;
+  reviveStopListen();
+  revive.open = false;
+  revive.view = '';
+  reviveHide();
+}
+
+function reviveRender() {
+  let box = document.getElementById('revive-panel');
+  if (!box) box = reviveBuildPanel();
+  const card = box.querySelector('.rv-card'), esc = cloudEsc;
+  const left = REVIVE_MAX - revive.used;
+  const hearts = '<span class="rv-hearts">復活機會' + [0, 1].map(function (i) { return '<i class="' + (i < left ? '' : 'off') + '"></i>'; }).join('') + '</span>';
+  const cleft = Math.max(0, revive.chooseDeadline - performance.now()), csec = Math.ceil(cleft / 1000);
+  const cd = '<div class="rv-cd"><b id="rv-csec"' + (csec <= 3 ? ' class="rv-hurry"' : '') + '>' + csec + '</b><span>秒內選好，時間到就結束這場</span>' +
+             '<div class="rv-bar"><i id="rv-cbar" style="width:' + (cleft / (REVIVE_CHOOSE_SECONDS * 10)).toFixed(1) + '%"></i></div></div>';
+  let h = '';
+  if (revive.view === 'choose') {
+    const price = revivePrice(), enough = wallet >= price, maxHp = boss ? boss.maxHp || boss.hp : 1, hp = boss ? boss.hp : 0;
+    const name = boss && boss.spec && boss.spec.name ? boss.spec.name : 'Boss';
+    h = '<div class="rv-head"><b id="rv-title">差一點！要復活嗎？</b>' + hearts + '</div>' + cd +
+        '<p class="rv-boss"><span>' + esc(name) + ' 還剩 ' + hp + ' 下</span><span class="rv-hp"><i style="width:' + Math.max(3, Math.round(hp / maxHp * 100)) + '%"></i></span></p>' +
+        '<button type="button" class="rv-btn main" data-rv="word"' + (revive.wordFailed ? ' disabled' : '') + '>英文單字挑戰（免費）' +
+        '<small>' + (revive.wordFailed ? '這次的單字挑戰沒過，可以用金幣復活' : '看中文，拼出或說出英文單字・' + REVIVE_WORD_TRIES + ' 次機會・' + REVIVE_WORD_SECONDS + ' 秒') + '</small></button>' +
+        '<button type="button" class="rv-btn coin" data-rv="coin"' + (enough ? '' : ' disabled') + '>用 ' + price + ' 金幣復活' +
+        '<small>' + (enough ? '你有 ' + rankNum(wallet) + ' 枚' : '金幣不夠：你有 ' + rankNum(wallet) + ' 枚，還差 ' + rankNum(price - wallet) + ' 枚') + '</small></button>' +
+        '<button type="button" class="rv-btn sub" data-rv="quit">不用了，結束這場</button>' +
+        '<p class="rv-fine">每場 Boss 戰可以復活 ' + REVIVE_MAX + ' 次。單字挑戰每次都免費；用金幣的話，第 1 次復活 ' + REVIVE_PRICES[0] + ' 枚、第 2 次復活 ' + REVIVE_PRICES[1] + ' 枚。復活後 Boss 的血量不變，重新倒數再開打。</p>';
+  } else if (revive.view === 'word') {
+    const w = revive.word, sec = Math.max(0, Math.ceil(reviveLeft() / 1000));
+    const hint = w.en.charAt(0) + ' ' + new Array(w.en.length).join('_ ').trim();
+    h = '<div class="rv-head"><b id="rv-title">英文單字挑戰</b><span class="rv-time' + (sec <= 10 ? ' rv-hurry' : '') + '" id="rv-sec">' + sec + '</span></div>' +
+        '<div class="rv-bar"><i id="rv-bar" style="width:' + Math.max(0, reviveLeft() / (REVIVE_WORD_SECONDS * 10)).toFixed(1) + '%"></i></div>' +
+        '<p class="rv-q"><span class="rv-zh">' + esc(w.zh) + '</span>' + (w.pos ? '<span class="rv-pos">' + w.pos + '</span>' : '') + '</p>' +
+        '<p class="rv-hint">' + esc(hint) + '<small>' + w.en.length + ' 個字母</small></p>' +
+        '<form class="rv-form' + (revive.bad ? ' rv-shake' : '') + '"><input id="rv-in" type="text" inputmode="email" enterkeyhint="done" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false"' +
+        ' maxlength="20" placeholder="拼出英文單字" aria-label="拼出英文單字"><button type="submit" class="rv-ok">確定</button></form>' +
+        (reviveSpeechOk() ? '<button type="button" class="rv-btn sub rv-mic' + (revive.listening ? ' on' : '') + '" data-rv="mic">' +
+                            (revive.listening ? '正在聽……（再按一次停止）' : '🎤 用說的') + '</button>' : '') +
+        '<p class="rv-msg' + (revive.bad ? ' bad' : '') + '" aria-live="polite">' + esc(revive.msg) + '</p>' +
+        '<p class="rv-fine">還有 ' + revive.tries + ' 次機會・打錯或說錯會用掉 1 次，沒聽清楚不算' +
+        '　<button type="button" class="rv-btn sub" data-rv="skip" style="display:inline;width:auto;margin:4px 0 0;padding:2px 8px;font-size:12px">不答了</button></p>';
+  } else if (revive.view === 'right') {
+    h = '<div class="rv-head"><b id="rv-title">英文單字挑戰</b></div>' +
+        '<p class="rv-big rv-right">答對了！復活！</p><p class="rv-ans">' + esc(revive.word.en) + '</p>' +
+        '<p style="text-align:center">' + esc(revive.word.zh) + '</p>';
+  } else if (revive.view === 'fail') {
+    h = '<div class="rv-head"><b id="rv-title">英文單字挑戰</b>' + hearts + '</div>' + cd +
+        '<p class="rv-big">' + esc(revive.msg || '下次再挑戰！') + '答案是：</p><p class="rv-ans">' + esc(revive.word.en) + '</p>' +
+        '<p style="text-align:center">' + esc(revive.word.zh) + '（' + revive.word.pos + '）</p>' +
+        '<button type="button" class="rv-btn main" data-rv="back" style="text-align:center">回到復活選單</button>';
+  }
+  revive.bad = false;
+  card.innerHTML = h;
+  box.hidden = false;
+  reviveFit();
+  // 「要復活嗎？」不先選好按鈕：玩家被打中時可能還在連按空白鍵跳，免得不小心選到
+  if (revive.view === 'fail') {
+    const first = card.querySelector('.rv-btn:not([disabled])');
+    if (first && !(window.matchMedia && window.matchMedia('(pointer: coarse)').matches)) first.focus();
+  }
+}
+
+/* ------------------------------ 分享成績 ------------------------------ */
+// 無盡模式跑完、關卡通關、打倒 Boss 時，卡片右下方多一顆「分享成績」：
+//   做一張 1080×1350 的成績圖（撞到、過關那一刻的遊戲畫面＋成績＋用的角色＋遊戲網址），
+//   App 交給 iOS 的分享選單（ShareBridge.swift：LINE、IG、Threads、存到照片…），
+//   網頁用瀏覽器的分享（手機會跳出分享選單），另外有「存圖片」「複製文字」。
+// 練習、挑戰失敗、線上對戰、聖誕活動的關卡不顯示（那些有自己的結果畫面）。
+// 圖上只有這一局的成績、角色，和你在排行榜上的名字（有取名字才有），沒有帳號資料。
+// 做法：包住 startGame、endGame、completeLevel、completeBoss、drawControls、drawHud、drawRunHud、draw，不改原本的程式，所以和對戰、復活、12/17、聖誕的更新先後都可以。
+const SHARE_URL = 'https://stu104088.github.io/pixel-cat-run/';
+const SHARE_URL_TEXT = 'stu104088.github.io/pixel-cat-run';
+const SHARE_W = 1080, SHARE_H = 1350;   // 成績圖的大小（4:5，IG、Threads、LINE 都顯示得完整）
+const SHARE_BTN_H = 32;                 // 「分享成績」按鈕的高度（世界單位，和卡片上的按鈕差不多大）
+const share = { kind: '', info: null, shot: null, open: false, clean: false, blob: null, file: null, dataUrl: '', imgUrl: '',
+                text: '', msg: '', btnKey: '', making: 0 };
+const SHARE_HEAD = [ // 大頭貓（社群頭像、App 圖示的那一隻）
+  '.o....o.',
+  '.oo..oo.',
+  '.oooooo.',
+  'oooooooo',
+  'ookookoo',
+  'oooooooo',
+  'oowppwoo',
+  'oowwwwoo'
+];
+const SHARE_HEAD_PAL = { o: '#f2913d', w: '#fff1d6', p: '#f27a8a', k: '#3d3552' };
+
+function shareNative() { return !!(window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.share); }
+function shareNum(n) { return String(Math.max(0, Math.floor(n || 0))).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }
+function shareSkip() {
+  return !!tutorial || (typeof pvp !== 'undefined' && pvp.run) || (typeof xmas !== 'undefined' && xmas.run);
+}
+
+// 撞到、過關的那一刻：重畫一次畫面（不畫跳、蹲按鈕），把主角附近（打倒 Boss 時是 Boss 附近）、地面上方的一塊剪下來
+function shareGrab(kind) {
+  share.shot = null;
+  // 打倒 Boss 時：爆炸動畫已經播完，Boss 會畫回原樣、字幕變「還要 0 下」，
+  // 所以拍照那一下把 Boss 停在「爆炸中」（白色身影＋彩色碎片，字幕「打倒○○了！」）
+  const bossBoom = kind === 'boss' && typeof boss !== 'undefined' && boss;
+  const keepDefeat = bossBoom ? boss.defeat : 0;
+  try {
+    share.clean = true;
+    if (bossBoom) boss.defeat = 0.95;
+    draw();
+  } catch (err) { /* 畫不出來就用目前的畫面 */ }
+  if (bossBoom) boss.defeat = keepDefeat;
+  share.clean = false;
+  try {
+    const A = 1.6; // 照片的長寬比（成績圖上是 960×600）
+    let h = Math.min(250, groundY + 28), w = h * A;
+    if (w > viewW) { w = viewW; h = w / A; }
+    const bottom = Math.min(viewH, groundY + 28);
+    let focus = playerX - w * 0.2;
+    if (kind === 'boss') { // 小貓和 Boss 都要拍進去：寬螢幕時兩個離比較遠，就把照片拍大一點
+      const L = playerX - 40, R = bossPos().x + 70;
+      if (R - L > w) { w = Math.min(viewW, R - L, bottom * A); h = w / A; }
+      focus = R - L <= w ? (L + R) / 2 - w / 2 : R - w; // 真的放不下就以 Boss 為主
+    }
+    const y0 = Math.max(0, bottom - h);
+    const x0 = Math.max(0, Math.min(viewW - w, focus));
+    const sw = Math.round(w * K), sh = Math.round(h * K), k = Math.min(1, 1000 / sw);
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(sw * k));
+    c.height = Math.max(1, Math.round(sh * k));
+    c.getContext('2d').drawImage(canvas, Math.round(x0 * K), Math.round(y0 * K), sw, sh, 0, 0, c.width, c.height);
+    share.shot = c;
+  } catch (err) { share.shot = null; }
+}
+
+// 這一局能分享什麼（不能分享就是 null）
+function shareInfoNow() {
+  const who = character.name, myName = rank.profile && rank.profile.name ? String(rank.profile.name) : '';
+  if (state === 'over' && mode === 'endless') {
+    const m = Math.floor(distance / RANK_UNITS_PER_M), s = Math.floor(score), rec = !!juice.overRecord;
+    if (m <= 0 && s <= 0) return null;
+    return { kind: 'endless', who: who, name: myName, kicker: rec ? '新紀錄！' : '', big: shareNum(m), unit: '公尺', sub: shareNum(s) + ' 分',
+             cta: '你能超過我嗎？',
+             text: '我在「像素小貓快跑」跑了 ' + shareNum(m) + ' 公尺、拿到 ' + shareNum(s) + ' 分！' + (rec ? '是我的新紀錄 🎉' : '🐱') + '\n你能超過我嗎？👉 ' + SHARE_URL };
+  }
+  if (state !== 'clear') return null;
+  if (mode === 'level') {
+    const i = levelIndex, L = LEVELS[i], r = lastResult || {};
+    if (!L) return null;
+    return { kind: 'level', who: who, name: myName, kicker: r.achieved ? '任務也完成！' : '', big: '第 ' + (i + 1) + ' 關', unit: '通關！', sub: '「' + L.name + '」',
+             cta: '換你來挑戰！',
+             text: '我在「像素小貓快跑」過了第 ' + (i + 1) + ' 關「' + L.name + '」！🐱\n換你來挑戰 👉 ' + SHARE_URL };
+  }
+  if (mode === 'boss') {
+    const i = bossIndex, B = BOSSES[i];
+    if (!B) return null;
+    if (B.ultimate) {
+      return { kind: 'boss', who: who, name: myName, kicker: '最強的勇者！', big: '終極魔王', unit: '擊敗！', sub: '「' + B.name + '」',
+               cta: '你打得贏嗎？',
+               text: '我打倒了「像素小貓快跑」的終極魔王「' + B.name + '」！👑\n你打得贏嗎？👉 ' + SHARE_URL };
+    }
+    return { kind: 'boss', who: who, name: myName, kicker: '', big: 'Boss ' + (i + 1), unit: '擊敗！', sub: '「' + B.name + '」',
+             cta: '你打得贏嗎？',
+             text: '我在「像素小貓快跑」打倒了 Boss ' + (i + 1) + '「' + B.name + '」！⚔️\n你打得贏嗎？👉 ' + SHARE_URL };
+  }
+  return null;
+}
+
+// ---------- 包住原本的函式 ----------
+const shareOrigStart = startGame;
+startGame = function () {
+  share.kind = '';
+  share.info = null;
+  share.shot = null;
+  if (share.open) shareClose();
+  return shareOrigStart.apply(this, arguments);
+};
+const shareOrigEnd = endGame;
+endGame = function () {
+  const grab = state === 'running' && mode === 'endless' && !shareSkip();
+  if (grab) shareGrab('endless');
+  const r = shareOrigEnd.apply(this, arguments);
+  if (grab && state === 'over') { share.info = shareInfoNow(); share.kind = share.info ? share.info.kind : ''; }
+  return r;
+};
+const shareOrigLevel = completeLevel;
+completeLevel = function () {
+  const grab = state === 'running' && !shareSkip();
+  if (grab) shareGrab('level');
+  const r = shareOrigLevel.apply(this, arguments);
+  if (grab && state === 'clear') { share.info = shareInfoNow(); share.kind = share.info ? share.info.kind : ''; }
+  return r;
+};
+const shareOrigBoss = completeBoss;
+completeBoss = function () {
+  const grab = state === 'running' && !shareSkip();
+  if (grab) shareGrab('boss');
+  const r = shareOrigBoss.apply(this, arguments);
+  if (grab && state === 'clear') { share.info = shareInfoNow(); share.kind = share.info ? share.info.kind : ''; }
+  return r;
+};
+const shareOrigControls = drawControls;
+drawControls = function () {
+  if (share.clean) return; // 拍成績圖的那一張不畫跳、蹲按鈕
+  return shareOrigControls.apply(this, arguments);
+};
+const shareOrigHud = drawHud, shareOrigRunHud = drawRunHud;
+drawHud = function () {
+  if (share.clean) return; // 照片拍得比較大時（寬螢幕打 Boss）不要拍到上面的分數、金幣
+  return shareOrigHud.apply(this, arguments);
+};
+drawRunHud = function () {
+  if (share.clean) return;
+  return shareOrigRunHud.apply(this, arguments);
+};
+const shareOrigDraw = draw;
+draw = function () {
+  const r = shareOrigDraw.apply(this, arguments);
+  if (!share.clean) shareSync();
+  return r;
+};
+
+// ---------- 「分享成績」按鈕（疊在畫面上的按鈕，跟著卡片的位置） ----------
+function shareCanShow() {
+  if (!share.info || share.open) return false;
+  if (state !== 'over' && state !== 'clear') return false;
+  if (share.kind !== mode) return false; // 結束後換了模式分頁
+  if (state !== (share.kind === 'endless' ? 'over' : 'clear')) return false; // 無盡是「結束」、關卡和 Boss 是「過關」：「挑戰失敗」的卡片不給分享
+  if (performance.now() - overAt < RESTART_DELAY * 1000) return false;
+  if (anyPanelOpen() || layoutEdit || cutscene || guide || tutorial || shareSkip()) return false;
+  if (typeof revive !== 'undefined' && revive.open) return false;
+  if (typeof map !== 'undefined' && map.open) return false;
+  return true;
+}
+
+function shareSync() {
+  const btn = document.getElementById('share-btn') || shareBuild();
+  if (!shareCanShow()) {
+    if (share.btnKey !== 'off') { btn.hidden = true; share.btnKey = 'off'; }
+    return;
+  }
+  const L = overlayLayout(), s = viewScale;
+  let top = L.cardY + L.cardH + 7;
+  const right = viewW - (L.cardX + L.cardW);
+  if (typeof ach !== 'undefined' && ach.toasts && ach.toasts.length) { // 「成就達成！」的提示也在卡片下面（置中）：擋到的話按鈕移到提示下面
+    ctx.font = 'bold ' + Math.round(14 * K) + 'px ' + FONT_UI;
+    const tw = ctx.measureText('成就達成！' + ach.toasts[0].name).width / K + 52;
+    const ty = Math.min(L.cardY + L.cardH + 10, viewH - safeBottom - 38);
+    if (viewW / 2 + tw / 2 + 6 > viewW - right - 120) top = Math.max(top, ty + 32 + 6);
+  }
+  if (top + SHARE_BTN_H > viewH - safeBottom - 4) top = Math.max(safeTop + 4, L.cardY - SHARE_BTN_H - 7); // 卡片下面放不下：放到卡片上面
+  const key = [Math.round(top * s), Math.round(right * s), s.toFixed(3)].join(',');
+  if (key === share.btnKey) return;
+  share.btnKey = key;
+  btn.style.top = Math.round(top * s) + 'px';
+  btn.style.right = Math.round(right * s) + 'px';
+  btn.style.left = 'auto';
+  btn.style.setProperty('--s', s.toFixed(3));
+  btn.hidden = false;
+}
+
+// ---------- 畫成績圖 ----------
+function shareRect(g, x, y, w, h, color) { g.fillStyle = color; g.fillRect(x, y, w, h); }
+function shareSprite(g, rows, x, y, pal, px) {
+  for (let r = 0; r < rows.length; r++) {
+    for (let c = 0; c < rows[r].length; c++) {
+      const col = pal[rows[r][c]];
+      if (col) shareRect(g, x + c * px, y + r * px, px, px, col);
+    }
+  }
+}
+function shareOutline(g, rows, x, y, px, o, color) {
+  for (let r = 0; r < rows.length; r++) {
+    for (let c = 0; c < rows[r].length; c++) {
+      if (rows[r][c] !== '.' && rows[r][c] !== ' ') shareRect(g, x + c * px - o, y + r * px - o, px + o * 2, px + o * 2, color);
+    }
+  }
+}
+function shareText(g, text, x, y, size, color, align, font, weight, maxW) {
+  g.font = (weight || 'bold') + ' ' + size + 'px ' + (font || FONT_UI);
+  g.fillStyle = color;
+  g.textAlign = align || 'left';
+  g.textBaseline = 'alphabetic';
+  if (maxW) {
+    let s = size;
+    while (s > 12 && g.measureText(text).width > maxW) { s -= 2; g.font = (weight || 'bold') + ' ' + s + 'px ' + (font || FONT_UI); }
+  }
+  g.fillText(text, x, y);
+  return g.measureText(text).width;
+}
+
+function shareDraw(useShot) {
+  const info = share.info, c = document.createElement('canvas');
+  c.width = SHARE_W;
+  c.height = SHARE_H;
+  const g = c.getContext('2d'), INK = '#3d3552';
+  shareRect(g, 0, 0, SHARE_W, SHARE_H, '#fffaf0');
+  // 標頭：天空、大頭貓、遊戲名字
+  shareRect(g, 0, 0, SHARE_W, 196, '#cdeaff');
+  shareRect(g, 0, 196, SHARE_W, 8, INK);
+  shareRect(g, 760, 40, 60, 12, '#ffffff'); shareRect(g, 748, 52, 92, 12, '#ffffff'); shareRect(g, 736, 64, 120, 12, '#ffffff'); // 白雲
+  shareRect(g, 930, 104, 40, 10, '#ffffff'); shareRect(g, 920, 114, 70, 10, '#ffffff');
+  shareOutline(g, SHARE_HEAD, 64, 44, 14, 5, INK);
+  shareSprite(g, SHARE_HEAD, 64, 44, SHARE_HEAD_PAL, 14);
+  shareText(g, '像素小貓快跑', 214, 118, 76, INK, 'left', FONT_UI, '900');
+  shareText(g, '跳紙箱・躲紙飛機・打 Boss', 218, 166, 32, '#6b6485', 'left', FONT_UI, '700');
+  // 照片：撞到、過關的那一刻
+  const px = 60, py = 252, pw = 960, ph = 600;
+  shareRect(g, px + 14, py + 14, pw, ph, INK); // 硬陰影
+  shareRect(g, px - 7, py - 7, pw + 14, ph + 14, INK);
+  if (useShot && share.shot) {
+    const s = share.shot, k = Math.max(pw / s.width, ph / s.height), sw = pw / k, sh = ph / k;
+    g.imageSmoothingEnabled = true;
+    g.drawImage(s, (s.width - sw) / 2, (s.height - sh) / 2, sw, sh, px, py, pw, ph);
+  } else { // 沒有畫面可以拍（或拍不到）：畫一片天空、草地和角色
+    shareRect(g, px, py, pw, ph, '#cdeaff');
+    shareRect(g, px, py + 460, pw, ph - 460, '#cfe8a9');
+    shareRect(g, px, py + 456, pw, 6, INK);
+    const rows = character.sprites.stand, pal = stylePalette(character), cell = 10;
+    shareSprite(g, rows, px + 160, py + 458 - rows.length * cell, pal, cell);
+  }
+  if (info.kicker) { // 黃色貼紙
+    g.save();
+    g.translate(px + pw - 40, py + 6);
+    g.rotate(-0.08);
+    g.font = '900 52px ' + FONT_UI;
+    const tw = g.measureText(info.kicker).width + 56;
+    shareRect(g, -tw + 8, -30 + 8, tw, 84, INK);
+    shareRect(g, -tw, -30, tw, 84, '#ffd23f');
+    g.strokeStyle = INK; g.lineWidth = 6; g.strokeRect(-tw, -30, tw, 84);
+    shareText(g, info.kicker, -tw / 2, 30, 52, INK, 'center', FONT_UI, '900');
+    g.restore();
+  }
+  // 成績：左邊是這一局用的角色，右邊是大字
+  const rows = character.sprites.stand, pal = stylePalette(character), cell = Math.min(9, Math.floor(170 / Math.max(rows.length, rows[0].length)));
+  const sx = 60, sy = 930;
+  shareOutline(g, rows, sx + 10, sy + 10, cell, 4, INK);
+  shareSprite(g, rows, sx + 10, sy + 10, pal, cell);
+  const tx = sx + rows[0].length * cell + 56;
+  const bigW = shareText(g, info.big, tx, sy + 104, info.kind === 'endless' ? 112 : 96, INK, 'left', info.kind === 'endless' ? FONT_MONO : FONT_UI, '900', SHARE_W - tx - 60 - 150); // 數字用等寬字，中文用一般的字
+  shareText(g, info.unit, tx + bigW + 16, sy + 104, 56, INK, 'left', FONT_UI, '900');
+  shareText(g, info.sub, tx + 4, sy + 172, 46, '#6b6485', 'left', FONT_UI, '700', SHARE_W - tx - 70);
+  const line = (info.name ? info.name + '　' : '') + '角色：' + info.who;
+  shareText(g, line, tx + 4, sy + 226, 34, INK, 'left', FONT_UI, '700', SHARE_W - tx - 70);
+  // 底部：一句挑戰和網址
+  shareRect(g, 0, 1194, SHARE_W, SHARE_H - 1194, INK);
+  shareText(g, info.cta, 60, 1262, 52, '#fffaf0', 'left', FONT_UI, '900');
+  shareText(g, '手機、電腦打開網頁就能玩', SHARE_W - 60, 1258, 30, '#cfc8e6', 'right', FONT_UI, '700');
+  shareText(g, '▶ ' + SHARE_URL_TEXT, 60, 1322, 38, '#ffd23f', 'left', FONT_MONO, 'bold', SHARE_W - 120);
+  return c;
+}
+
+// 圖做成檔案（拍到的畫面不能用時，改用畫出來的天空草地）
+function shareMakeFile(done) {
+  const seq = ++share.making;
+  let c = shareDraw(true), url = '';
+  try { url = c.toDataURL('image/png'); } catch (err) { c = shareDraw(false); url = c.toDataURL('image/png'); }
+  share.dataUrl = url;
+  c.toBlob(function (blob) {
+    if (seq !== share.making) return;
+    share.blob = blob;
+    share.file = null;
+    try { if (blob && typeof File === 'function') share.file = new File([blob], 'pixel-cat-run.png', { type: 'image/png' }); } catch (err) { share.file = null; }
+    if (share.imgUrl) URL.revokeObjectURL(share.imgUrl);
+    share.imgUrl = blob ? URL.createObjectURL(blob) : '';
+    done();
+  }, 'image/png');
+}
+
+// ---------- 分享面板 ----------
+function shareBuild() {
+  const css = document.createElement('style');
+  css.textContent = [
+    '#share-btn { position: fixed; z-index: 20; box-sizing: border-box; height: calc(' + SHARE_BTN_H + 'px * var(--s, 1)); padding: 0 calc(12px * var(--s, 1));',
+    '  display: flex; align-items: center; gap: calc(6px * var(--s, 1)); border: calc(2px * var(--s, 1)) solid #3d3552; background: #ffd23f; color: #3d3552;',
+    '  box-shadow: calc(3px * var(--s, 1)) calc(3px * var(--s, 1)) 0 #3d3552; font: 700 calc(14px * var(--s, 1))/1 "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif;',
+    '  cursor: pointer; -webkit-tap-highlight-color: transparent; touch-action: manipulation; }',
+    '#share-btn[hidden] { display: none; }',
+    '#share-btn:active { transform: translate(calc(2px * var(--s, 1)), calc(2px * var(--s, 1))); box-shadow: calc(1px * var(--s, 1)) calc(1px * var(--s, 1)) 0 #3d3552; }',
+    '#share-btn svg { width: calc(14px * var(--s, 1)); height: calc(14px * var(--s, 1)); shape-rendering: crispEdges; flex: none; }',
+    '#share-btn:focus-visible, .sh-btn:focus-visible, .sh-x:focus-visible { outline: 3px solid #8a3ffc; outline-offset: 2px; }',
+    '#share-panel { position: fixed; inset: 0; z-index: 32; display: flex; align-items: center; justify-content: center; box-sizing: border-box;',
+    '  padding: max(10px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(10px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));',
+    '  background: rgba(29, 22, 40, 0.55); }',
+    '#share-panel[hidden] { display: none; }',
+    '.sh-card { width: 100%; max-width: 600px; max-height: 100%; overflow-y: auto; -webkit-overflow-scrolling: touch; box-sizing: border-box;',
+    '  padding: 12px 16px 14px; background: #fffaf0; color: #3d3552; border: 3px solid #3d3552; box-shadow: 6px 6px 0 #3d3552;',
+    '  font: 14px/1.5 "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif; }',
+    '.sh-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }',
+    '.sh-head b { font-size: 19px; }',
+    '.sh-x { width: 34px; height: 34px; border: 2px solid #3d3552; background: #fff; color: #3d3552; font: 700 16px/1 system-ui, sans-serif; cursor: pointer; flex: none; }',
+    '.sh-body { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start; justify-content: center; }',
+    '.sh-img { display: block; height: min(54vh, 420px); width: auto; aspect-ratio: 1080 / 1350; max-width: 100%; border: 2px solid #3d3552; background: #cdeaff; flex: none; }',
+    '.sh-side { flex: 1 1 220px; min-width: 0; display: flex; flex-direction: column; gap: 8px; }',
+    '.sh-btn { display: block; width: 100%; padding: 9px 10px; border: 3px solid #3d3552; background: #fff; color: #3d3552; text-align: left;',
+    '  font: 700 16px/1.35 "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif; cursor: pointer; }',
+    '.sh-btn small { display: block; font-weight: 400; font-size: 12px; opacity: 0.8; }',
+    '.sh-btn.main { background: #3f9b5a; border-color: #2f7a46; color: #fff; box-shadow: 3px 3px 0 #2f7a46; }',
+    '.sh-btn:disabled { opacity: 0.5; cursor: default; box-shadow: none; }',
+    '.sh-text { margin: 0; padding: 8px 10px; background: #fff; border: 2px dashed #a79fb8; white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; line-height: 1.55; user-select: all; -webkit-user-select: all; }',
+    '.sh-msg { min-height: 1.4em; margin: 0; font-weight: 700; color: #2f7a46; }',
+    '.sh-msg.bad { color: #c22e33; }',
+    '.sh-fine { margin: 0; font-size: 12px; color: #6b6485; line-height: 1.45; border-top: 1px dashed #a79fb8; padding-top: 6px; }'
+  ].join('\n');
+  document.head.appendChild(css);
+  const btn = document.createElement('button');
+  btn.id = 'share-btn';
+  btn.type = 'button';
+  btn.hidden = true;
+  btn.innerHTML = '<svg viewBox="0 0 7 7" aria-hidden="true"><path fill="#3d3552" d="M3 0h1v1h1v1H4v3H3V2H2V1h1zM0 3h2v1H1v2h5V4H5V3h2v4H0z"/></svg><span>分享成績</span>';
+  btn.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); shareOpen(); });
+  ['mousedown', 'touchstart'].forEach(function (t) { btn.addEventListener(t, function (e) { e.stopPropagation(); }, { passive: true }); });
+  document.body.appendChild(btn);
+  const box = document.createElement('div');
+  box.id = 'share-panel';
+  box.hidden = true;
+  box.innerHTML = '<div class="sh-card" role="dialog" aria-modal="true" aria-labelledby="sh-title"></div>';
+  document.body.appendChild(box);
+  box.addEventListener('click', function (e) {
+    if (e.target === box) { shareClose(); return; }
+    const b = e.target.closest('[data-sh]');
+    if (!b || b.disabled) return;
+    const act = b.getAttribute('data-sh');
+    if (act === 'send') shareSend();
+    else if (act === 'save') shareSave();
+    else if (act === 'copy') shareCopy();
+    else if (act === 'close') shareClose();
+  });
+  // 面板開著時，鍵盤不要控制後面的遊戲（Esc 關掉面板）
+  window.addEventListener('keydown', function (e) {
+    if (!share.open) return;
+    if (e.key === 'Escape') { e.preventDefault(); shareClose(); }
+    e.stopImmediatePropagation();
+  }, true);
+  return btn;
+}
+
+function shareOpen() {
+  if (!share.info || share.open) return;
+  share.open = true;
+  share.msg = '';
+  share.blob = null;
+  share.file = null;
+  share.text = share.info.text;
+  haptic('light');
+  document.getElementById('share-btn').hidden = true;
+  share.btnKey = 'off';
+  shareRender();
+  shareMakeFile(function () { if (share.open) shareRender(); });
+}
+
+function shareClose() {
+  if (!share.open) return;
+  share.open = false;
+  share.making++;
+  const box = document.getElementById('share-panel');
+  if (box) box.hidden = true;
+  const btn = document.getElementById('share-btn');
+  if (btn && document.activeElement && box && box.contains(document.activeElement)) document.activeElement.blur();
+}
+
+function shareEsc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+
+function shareCanSendFile() {
+  if (shareNative()) return true;
+  try { return !!(share.file && navigator.canShare && navigator.canShare({ files: [share.file] })); } catch (err) { return false; }
+}
+
+function shareRender() {
+  const box = document.getElementById('share-panel');
+  if (!box) return;
+  const card = box.querySelector('.sh-card'), ready = !!share.blob, app = shareNative();
+  const canFile = ready && shareCanSendFile(), canText = !app && !!navigator.share;
+  let side = '';
+  if (app || canFile || (ready && canText)) {
+    side += '<button type="button" class="sh-btn main" data-sh="send"' + (ready ? '' : ' disabled') + '>分享<small>' +
+            (app || canFile ? 'LINE、IG、Threads、存到照片……' : '分享文字和連結（圖片請按「存圖片」）') + '</small></button>';
+  }
+  if (!app) side += '<button type="button" class="sh-btn" data-sh="save"' + (ready ? '' : ' disabled') + '>存圖片<small>下載這張成績圖</small></button>';
+  side += '<pre class="sh-text" id="sh-text">' + shareEsc(share.text) + '</pre>' +
+          '<button type="button" class="sh-btn" data-sh="copy">複製文字<small>有些 App 只收圖片，文字可以另外貼上</small></button>' +
+          '<p class="sh-msg' + (share.msg && share.msg.bad ? ' bad' : '') + '" role="status">' + shareEsc(share.msg ? share.msg.text : (ready ? '' : '成績圖做好了就能分享……')) + '</p>' +
+          '<p class="sh-fine">圖上只有這一局的成績和用的角色' + (share.info.name ? '，還有你在排行榜上的名字' : '') + '，沒有帳號資料。</p>';
+  card.innerHTML = '<div class="sh-head"><b id="sh-title">分享成績</b><button type="button" class="sh-x" data-sh="close" aria-label="關閉">✕</button></div>' +
+    '<div class="sh-body">' + (share.imgUrl && ready ? '<img class="sh-img" src="' + share.imgUrl + '" alt="成績圖：' + shareEsc(share.info.big + ' ' + share.info.unit + ' ' + share.info.sub) + '">' :
+      '<div class="sh-img" aria-hidden="true"></div>') +
+    '<div class="sh-side">' + side + '</div></div>';
+  const wasHidden = box.hidden;
+  box.hidden = false;
+  if (wasHidden) { const f = card.querySelector('.sh-x'); if (f) f.focus(); }
+}
+
+function shareSay(text, bad) {
+  share.msg = { text: text, bad: !!bad };
+  if (share.open) shareRender();
+}
+
+// 「分享」：App 交給 iOS 的分享選單；網頁用瀏覽器的分享（能帶圖片就帶圖片）
+function shareSend() {
+  if (!share.blob) return;
+  if (shareNative()) {
+    try {
+      window.webkit.messageHandlers.share.postMessage({ image: share.dataUrl, text: share.text });
+    } catch (err) { shareSay('開不了分享選單，請按「複製文字」後自己貼上', true); }
+    return;
+  }
+  const data = { text: share.text };
+  if (shareCanSendFile()) data.files = [share.file];
+  if (!navigator.share) { shareSay('這個瀏覽器不能直接分享：請按「存圖片」和「複製文字」', true); return; }
+  navigator.share(data).then(function () { shareSay('分享好了！謝謝你 🐱'); }, function (err) {
+    if (err && err.name === 'AbortError') return; // 自己取消的
+    shareSay('沒有分享出去：可以改按「存圖片」和「複製文字」', true);
+  });
+}
+
+// App 的分享選單關掉後會叫這裡（completed：真的分享或存好了）
+window.shareDone = function (completed) {
+  if (completed) shareSay('分享好了！謝謝你 🐱');
+};
+
+function shareSave() {
+  if (!share.blob) return;
+  try {
+    const a = document.createElement('a');
+    a.href = share.imgUrl;
+    a.download = '像素小貓快跑-成績.png';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    shareSay('圖片存好了（在「下載項目」）');
+  } catch (err) { shareSay('存不了：手機可以長按上面的圖片儲存', true); }
+}
+
+function shareCopy() {
+  const ok = function () { shareSay('文字複製好了，可以貼到貼文裡'); };
+  const fallback = function () {
+    const pre = document.getElementById('sh-text');
+    if (!pre) return;
+    const r = document.createRange();
+    r.selectNodeContents(pre);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(r);
+    shareSay('文字選好了，請按「拷貝」');
+  };
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(share.text).then(ok, fallback);
+    else fallback();
+  } catch (err) { fallback(); }
+}
 
 const NOTICE_STORAGE_KEY = 'pixelRunnerNotice'; // 記住看過哪些重要通知
 
@@ -9050,7 +10117,7 @@ function updateJuice(dt) {
     }
   }
   // 無盡模式跑到一半超過最佳紀錄：提示一次
-  if (state === 'running' && mode === 'endless' && !tutorial && !juice.recordShown && juice.prevBest > 0 && score > juice.prevBest) {
+  if (state === 'running' && mode === 'endless' && !tutorial && !pvp.run && !juice.recordShown && juice.prevBest > 0 && score > juice.prevBest) {
     juice.recordShown = true;
     juice.banner = 1.8;
     playCheerSound(true);
@@ -9492,7 +10559,7 @@ function drawNearMiss() {
 let rotateHintHidden = false;
 
 function rotateHintVisible() {
-  return portraitView && !rotateHintHidden && state !== 'running' && !maint.locked && !anyPanelOpen() && !cutscene && !guide && !tutorial &&
+  return portraitView && !rotateHintHidden && state !== 'running' && !pvp.run && !maint.locked && !anyPanelOpen() && !cutscene && !guide && !tutorial &&
          ('ontouchstart' in window || navigator.maxTouchPoints > 0);
 }
 
@@ -9946,6 +11013,1183 @@ function drawEggSay() {
   fillBox(x - 7, y + 9, 2, 2, COLOR_INK);
   fillBox(x - 7, y + 14, 2, 2, COLOR_INK);
   drawText(egg.say.text, x + w / 2, y + h / 2 + 0.5, 12, COLOR_INK, 'center', FONT_UI);
+}
+
+/* ------------------------------ 線上對戰 ------------------------------ */
+// 和世界各地的玩家即時對戰（畫面左上角的「對戰」按鈕，或按 V）。兩種玩法：
+//   競速賽 race：先跑到 PVP_RACE_M 公尺的人贏；撞到會停 PVP_STUN 秒再繼續跑
+//   生存賽 survival：誰跑得最遠；撞到就出局；最長 PVP_SURVIVAL_MAX 秒
+// 結束時比三項（競速賽：時間、分數、金幣；生存賽：距離、分數、金幣），贏比較多項的人獲勝（一樣多就平手）。
+// 兩個人跑的是同一條路線（房間的種子 seed 決定），對手會以半透明的「影子」出現在畫面上。
+// 角色能力照常；商店買的道具這一局不會用掉（留到下一局）。撿到的金幣照樣存進錢包。對戰不算排行榜、最高分、每日任務。
+// 找對手：「快速配對」和全世界玩同一種玩法的人配在一起；「建立房間」產生 5 碼的房間代碼，朋友輸入代碼加入。
+//
+// 連線用 Firebase Realtime Database（新加坡）。每台裝置用一個匿名帳號（自動建立，不含任何個人資料，和 Google 綁定無關）。
+// 名字：綁定 Google 並在「排行」取了名字就用那個名字，其他人是「路人 1234」（數字由匿名帳號決定）。
+// 資料（安全規則見 release-notes/pvp/rtdb-rules.json）：
+//   pvp/queue/{玩法}/{uid}   排隊等配對 { t 排隊時間, hb 心跳, name, v, room 被誰配走（房間代碼；'L' = 自己鎖住） }
+//   pvp/rooms/{代碼}         房間 { host, guest, mode, seed, created, v, private, state 'wait'/'go', start, round,
+//                                   players: { uid: { name, ch 角色, r 第幾輪, st 狀態, d 距離, y 高度, sc 分數, co 金幣, fin 完成時間, ts, again } } }
+//   pvp/clock/{uid}          對時用（寫入伺服器時間再讀回來）
+// iPhone App 裡的網頁是本機檔案（file://），連線改由 App 原生代為處理（CloudBridge 轉給 PvpNet.swift：pvpAuth、rtdb、rtdbListen、rtdbStop）。
+const PVP_DB = 'https://pixel-cat-run-default-rtdb.asia-southeast1.firebasedatabase.app';
+const PVP_VER = 1;                // 對戰的版本（不同版本不會配對在一起；規則或路線算法改了就加 1）
+const PVP_RACE_M = 1000;          // 競速賽要跑幾公尺
+const PVP_RACE_UNITS = PVP_RACE_M * RANK_UNITS_PER_M;
+const PVP_SURVIVAL_MAX = 180;     // 生存賽最長幾秒（兩個人都還沒撞到就比到這裡）
+const PVP_COURSE_UNITS = 130000;  // 生存賽的路線長度（最快的角色 3 分鐘也跑不完）
+const PVP_STUN = 2;               // 競速賽撞到停幾秒
+const PVP_LATE_FINISH = 30;       // 競速賽有人先到終點後，另一個人最多再跑幾秒（跑不完算未完成）
+const PVP_SEND_MS = 200;          // 跑步時多久送一次自己的位置（毫秒）
+const PVP_SHOW_MS = 2500;         // 配對成功後，先看對手是誰幾毫秒
+const PVP_COUNT_MS = 3000;        // 開跑前倒數幾毫秒
+const PVP_LOST_MS = 12000;        // 對手幾毫秒沒有消息就當作離線
+const PVP_QUEUE_STALE = 15000;    // 排隊的人幾毫秒沒有心跳就不配給他
+const PVP_HOST_WAIT = 12000;      // 快速配對：對手幾毫秒內沒進房間就重新找
+const PVP_AUTH_KEY = 'pixelRunnerPvp';       // 匿名帳號 { uid, token, refresh, exp }（網頁版；App 由原生保存）
+const PVP_PREF_KEY = 'pixelRunnerPvpPref';   // 上次選的玩法、對戰紀錄 { mode, w, l, d }
+const PVP_CODE_ABC = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // 房間代碼用的字（去掉 0 O 1 I 容易看錯的）
+const PVP_SV = { '.sv': 'timestamp' };       // 伺服器時間
+const PVP_DONE = { out: true, fin: true, time: true, dnf: true, stop: true, left: true }; // 這一輪已經跑完的狀態
+const PVP_MODES = {
+  race: { name: '競速賽', desc: '先跑到 ' + PVP_RACE_M + ' 公尺的人贏！撞到會停 ' + PVP_STUN + ' 秒再繼續跑。' },
+  survival: { name: '生存賽', desc: '比誰跑得最遠！撞到就出局，最長 ' + (PVP_SURVIVAL_MAX / 60) + ' 分鐘。' }
+};
+const PVP_ICON = [ // 「對戰」按鈕上交叉的兩把劍（11×10）
+  'ss.......ss',
+  'sss.....sss',
+  '.sss...sss.',
+  '..sss.sss..',
+  '...sssss...',
+  '....sss....',
+  '...hsssh...',
+  '..hh...hh..',
+  '.kk.....kk.',
+  'kk.......kk'
+];
+const PVP_ICON_PALETTE = { s: '#9aa3b5', h: '#c98a1c', k: COLOR_INK };
+
+const pvp = {
+  open: false, view: 'home', mode: 'race', msg: '', note: '', seq: 0,
+  uid: '', name: '', offset: 0, synced: false,
+  room: '', host: false, data: null, oppUid: '', lastOpp: null, enteredAt: 0, stopStream: null, starting: false, rematchFor: 0,
+  run: false, phase: '', prevMode: 'endless', round: 0, seed: 0, startServer: 0, course: null, ci: 0, cc: 0,
+  stun: 0, myEnd: '', finMs: 0, sendAt: 0, sending: false, pendingSend: false, lastFrame: 0,
+  ghost: null, oppLost: false, result: null, again: false, searchSince: 0, renderAt: 0, goT: 0, stunPop: 0
+};
+
+function pvpNow() { return Date.now() + pvp.offset; }
+function pvpSleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+function pvpErr(code) { const e = new Error(code); e.code = code; return e; }
+function pvpEsc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]; });
+}
+function pvpErrText(e) {
+  const c = (e && (e.code || e.message)) || '';
+  if (c === 'network' || e instanceof TypeError) return '連不上網路，請確認網路之後再試一次。';
+  if (c === 'auth') return '連不上對戰伺服器（登入失敗），請稍後再試。';
+  if (c === 'http401') return '對戰伺服器拒絕了這個動作，請更新遊戲後再試。';
+  return '發生了一點問題（' + c + '），請再試一次。';
+}
+
+// 上次選的玩法、對戰紀錄
+function pvpPref() {
+  try { return JSON.parse(localStorage.getItem(PVP_PREF_KEY) || '{}') || {}; } catch (err) { return {}; }
+}
+function pvpSavePref(p) {
+  try { localStorage.setItem(PVP_PREF_KEY, JSON.stringify(p)); } catch (err) { /* 存不了就算了 */ }
+}
+
+/* ---- 連線：匿名帳號、讀寫、即時監聽 ---- */
+// 網頁版的匿名帳號（App 由原生處理）：第一次自動建立，token 快過期就換新的
+async function pvpWebAuth() {
+  let a = null;
+  try { a = JSON.parse(localStorage.getItem(PVP_AUTH_KEY) || 'null'); } catch (err) { a = null; }
+  if (a && a.token && a.exp > Date.now() + 60000) return a;
+  const save = function (v) { try { localStorage.setItem(PVP_AUTH_KEY, JSON.stringify(v)); } catch (err) { /* 存不了：這次開遊戲還是能玩 */ } return v; };
+  if (a && a.refresh) {
+    const r = await fetch('https://securetoken.googleapis.com/v1/token?key=' + CLOUD_CONFIG.apiKey, {
+      method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'grant_type=refresh_token&refresh_token=' + encodeURIComponent(a.refresh) });
+    if (r.ok) {
+      const j = await r.json();
+      return save({ uid: j.user_id || a.uid, token: j.id_token, refresh: j.refresh_token || a.refresh, exp: Date.now() + (parseInt(j.expires_in, 10) || 3600) * 1000 });
+    }
+    if (r.status >= 500) throw pvpErr('network');
+    // 400：帳號不見了（例如被清掉），重新建立一個
+  }
+  const r = await fetch('https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=' + CLOUD_CONFIG.apiKey, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ returnSecureToken: true }) });
+  if (!r.ok) throw pvpErr(r.status >= 500 ? 'network' : 'auth');
+  const j = await r.json();
+  return save({ uid: j.localId, token: j.idToken, refresh: j.refreshToken, exp: Date.now() + (parseInt(j.expiresIn, 10) || 3600) * 1000 });
+}
+
+// 讀寫 pvp/ 底下的資料；回傳 { status, data }
+async function pvpReq(method, path, body, query) {
+  if (cloudIsNative()) {
+    const r = await cloudNativeCall('rtdb', { method: method, path: path, body: body === undefined ? null : JSON.stringify(body), query: query || '' });
+    let data = null;
+    try { data = JSON.parse(r.body); } catch (err) { data = null; }
+    return { status: r.status, data: data };
+  }
+  const a = await pvpWebAuth();
+  const opt = { method: method };
+  if (body !== undefined) opt.body = JSON.stringify(body);
+  let r;
+  try {
+    r = await fetch(PVP_DB + '/' + path + '.json?auth=' + encodeURIComponent(a.token) + (query ? '&' + query : ''), opt);
+  } catch (err) {
+    throw pvpErr('network');
+  }
+  let data = null;
+  try { data = await r.json(); } catch (err) { data = null; }
+  return { status: r.status, data: data };
+}
+
+// 即時監聽 path：資料一變就呼叫 onData(整份資料)；回傳停止監聽的函式
+const pvpStreams = {};
+let pvpStreamSeq = 0;
+window.pvpNativeEvent = function (sid, ev, data) {
+  const h = pvpStreams[sid];
+  if (h) h(ev, data);
+};
+function pvpListen(path, onData) {
+  const sid = 's' + (++pvpStreamSeq);
+  let root = null, es = null, stopped = false, retry = 0;
+  const handle = function (ev, text) {
+    if (stopped || (ev !== 'put' && ev !== 'patch')) return;
+    let m;
+    try { m = JSON.parse(text); } catch (err) { return; }
+    if (!m || typeof m.path !== 'string') return;
+    root = pvpApplyPath(root, m.path, m.data, ev === 'patch');
+    onData(root);
+  };
+  if (cloudIsNative()) {
+    pvpStreams[sid] = handle;
+    cloudNativeCall('rtdbListen', { sid: sid, path: path }).catch(function () {});
+    return function () {
+      stopped = true;
+      delete pvpStreams[sid];
+      cloudNativeCall('rtdbStop', { sid: sid }).catch(function () {});
+    };
+  }
+  const open = function () {
+    pvpWebAuth().then(function (a) {
+      if (stopped) return;
+      es = new EventSource(PVP_DB + '/' + path + '.json?auth=' + encodeURIComponent(a.token));
+      ['put', 'patch'].forEach(function (k) { es.addEventListener(k, function (e) { handle(k, e.data); }); });
+      // token 過期、權限被拿掉：關掉重連（重連時會先收到一整份資料）
+      ['auth_revoked', 'cancel'].forEach(function (k) {
+        es.addEventListener(k, function () { es.close(); es = null; if (!stopped) retry = setTimeout(open, 1000); });
+      });
+      es.onerror = function () { // 斷線時 EventSource 會自己重連；真的關掉了才自己重開
+        if (es && es.readyState === 2) { es = null; if (!stopped) retry = setTimeout(open, 1500); }
+      };
+    }).catch(function () { if (!stopped) retry = setTimeout(open, 2500); });
+  };
+  open();
+  return function () {
+    stopped = true;
+    clearTimeout(retry);
+    if (es) es.close();
+  };
+}
+
+// 把即時監聽收到的變化（put 換掉、patch 合併）套到本機的那一份資料上
+function pvpApplyPath(root, path, data, merge) {
+  const keys = path.split('/').filter(Boolean);
+  const copy = function (o) { return o && typeof o === 'object' ? Object.assign({}, o) : {}; };
+  const mergeInto = function (o) {
+    const t = copy(o);
+    for (const k in data) { if (data[k] === null) delete t[k]; else t[k] = data[k]; }
+    return t;
+  };
+  if (!keys.length) return merge ? mergeInto(root) : data;
+  const out = copy(root);
+  let node = out;
+  for (let i = 0; i < keys.length - 1; i++) {
+    node[keys[i]] = copy(node[keys[i]]);
+    node = node[keys[i]];
+  }
+  const last = keys[keys.length - 1];
+  if (merge) node[last] = mergeInto(node[last]);
+  else if (data === null) delete node[last];
+  else node[last] = data;
+  return out;
+}
+
+// 登入匿名帳號、和伺服器對時（第一次要連線時呼叫）
+async function pvpEnsureMe() {
+  pvp.uid = cloudIsNative() ? (await cloudNativeCall('pvpAuth')).uid : (await pvpWebAuth()).uid;
+  pvp.name = pvpMyName();
+  if (pvp.synced) return;
+  let best = null;
+  for (let i = 0; i < 3; i++) { // 量 3 次，取來回最快的那一次
+    const t0 = Date.now();
+    const r = await pvpReq('PUT', 'pvp/clock/' + pvp.uid, PVP_SV);
+    const t1 = Date.now();
+    if (r.status !== 200 || typeof r.data !== 'number') throw pvpErr(r.status === 401 ? 'auth' : 'http' + r.status);
+    if (!best || t1 - t0 < best.rtt) best = { rtt: t1 - t0, off: r.data - (t0 + t1) / 2 };
+  }
+  pvp.offset = best.off;
+  pvp.synced = true;
+  pvpSweep();
+}
+
+// 順手清掉沒人管的舊資料：超過 1 小時的房間（關掉遊戲沒離開房間的），每次打開遊戲第一次連線時清一次（最多 5 個）
+function pvpSweep() {
+  const cutoff = Math.round(pvpNow() - 3600000 - 60000);
+  pvpReq('GET', 'pvp/rooms', undefined, 'orderBy=%22created%22&endAt=' + cutoff + '&limitToFirst=5').then(function (r) {
+    if (r.status === 200 && r.data) Object.keys(r.data).forEach(function (code) { pvpReq('DELETE', 'pvp/rooms/' + code).catch(function () {}); });
+  }).catch(function () {});
+}
+
+// 我的名字：排行榜的名字，或「路人 1234」
+function pvpMyName() {
+  if (cloud.user && rank.profile && rank.profile.name) return rank.profile.name.slice(0, 16);
+  let h = 7;
+  for (let i = 0; i < pvp.uid.length; i++) h = (h * 31 + pvp.uid.charCodeAt(i)) >>> 0;
+  return '路人 ' + (1000 + h % 9000);
+}
+
+function pvpQueuePath(uid) { return 'pvp/queue/' + pvp.mode + '/' + (uid || pvp.uid); }
+function pvpRoomPath(sub) { return 'pvp/rooms/' + pvp.room + (sub ? '/' + sub : ''); }
+function pvpRandomCode() {
+  const r = new Uint8Array(5);
+  crypto.getRandomValues(r);
+  return Array.from(r, function (n) { return PVP_CODE_ABC[n % PVP_CODE_ABC.length]; }).join('');
+}
+function pvpRandomSeed() { return 1 + Math.floor(Math.random() * 2147483000); }
+function pvpPlayerInfo() { return { name: pvp.name, ch: character.id, st: 'wait', r: 0 }; }
+function pvpOpp() {
+  const d = pvp.data;
+  if (d && d.players && pvp.oppUid && d.players[pvp.oppUid]) pvp.lastOpp = d.players[pvp.oppUid];
+  return pvp.lastOpp;
+}
+
+/* ---- 找對手 ---- */
+// 快速配對：先找已經在排隊的人；沒有就自己排隊，等別人來找（排隊時也會找比自己早排的人）
+async function pvpFind() {
+  const seq = ++pvp.seq;
+  pvpStopRoom();
+  pvp.searchSince = Date.now();
+  pvpShow('search');
+  try {
+    await pvpEnsureMe();
+    if (seq !== pvp.seq) return;
+    const prefs = pvpPref();
+    prefs.mode = pvp.mode;
+    pvpSavePref(prefs);
+    let res = await pvpClaimSomeone(seq, null);
+    if (res === true || seq !== pvp.seq) return;
+    let mine = await pvpEnqueue();
+    let lastHb = Date.now(), lastScan = Date.now();
+    while (seq === pvp.seq) {
+      await pvpSleep(1200);
+      if (seq !== pvp.seq) return;
+      const r = await pvpReq('GET', pvpQueuePath());
+      if (seq !== pvp.seq) return;
+      const e = r.status === 200 ? r.data : undefined;
+      if (e && e.room && e.room !== 'L') { // 有人找上我了
+        await pvpReq('DELETE', pvpQueuePath());
+        if (seq !== pvp.seq) return;
+        await pvpEnterRoom(e.room, false);
+        return;
+      }
+      if (r.status === 200 && !e) { mine = await pvpEnqueue(); continue; } // 排隊的資料不見了：重新排
+      if (Date.now() - lastHb > 5000) {
+        lastHb = Date.now();
+        pvpReq('PATCH', pvpQueuePath(), { hb: PVP_SV }, 'print=silent').catch(function () {});
+      }
+      if (Date.now() - lastScan > 2500) {
+        lastScan = Date.now();
+        res = await pvpClaimSomeone(seq, mine);
+        if (res === true || seq !== pvp.seq) return;
+        if (res && res.t) mine = res;
+      }
+    }
+  } catch (e) {
+    if (seq === pvp.seq) pvpFail(pvpErrText(e));
+  }
+}
+
+// 排隊（先清掉舊的那一筆，排隊時間才是新的）；回傳 { t: 排隊時間 }
+async function pvpEnqueue() {
+  await pvpReq('DELETE', pvpQueuePath());
+  const r = await pvpReq('PATCH', pvpQueuePath(), { t: PVP_SV, hb: PVP_SV, name: pvp.name, v: PVP_VER });
+  if (r.status !== 200 || !r.data) throw pvpErr('http' + r.status);
+  return { t: r.data.t };
+}
+
+// 找一個在排隊的人配對：建好房間（對方是 guest），再把房間代碼寫到對方的排隊資料（同時只有一個人寫得進去）。
+// mine 是自己的排隊資料（自己也在排隊時）：只找比自己早排的人，而且先把自己鎖住，免得同時被別人配走。
+// 配到了回傳 true；沒配到回傳自己（可能重新排過隊）的排隊資料或 false
+async function pvpClaimSomeone(seq, mine) {
+  const r = await pvpReq('GET', 'pvp/queue/' + pvp.mode, undefined, 'orderBy=%22t%22&limitToFirst=20');
+  if (seq !== pvp.seq || r.status !== 200 || !r.data) return mine || false;
+  const now = pvpNow();
+  Object.keys(r.data).forEach(function (uid) { // 超過 1 分鐘沒心跳的排隊資料（關掉遊戲沒取消的）：刪掉
+    if (uid !== pvp.uid && r.data[uid].hb < now - 65000) pvpReq('DELETE', pvpQueuePath(uid)).catch(function () {});
+  });
+  const list = Object.keys(r.data).map(function (uid) { return Object.assign({ uid: uid }, r.data[uid]); }).filter(function (e) {
+    return e.uid !== pvp.uid && e.v === PVP_VER && !e.room && e.hb > now - PVP_QUEUE_STALE &&
+           (!mine || e.t < mine.t || (e.t === mine.t && e.uid < pvp.uid));
+  }).sort(function (a, b) { return a.t - b.t; });
+  for (let i = 0; i < Math.min(3, list.length); i++) {
+    if (mine) {
+      const lock = await pvpReq('PUT', pvpQueuePath() + '/room', 'L');
+      if (seq !== pvp.seq) return false;
+      if (lock.status !== 200) return mine; // 已經有人找上我了：下一輪就會看到房間
+    }
+    const code = await pvpCreateRoom(list[i].uid, false);
+    if (seq !== pvp.seq) { pvpReq('DELETE', 'pvp/rooms/' + code).catch(function () {}); return false; }
+    const c = await pvpReq('PUT', pvpQueuePath(list[i].uid) + '/room', code);
+    if (c.status === 200) {
+      if (mine) await pvpReq('DELETE', pvpQueuePath());
+      if (seq !== pvp.seq) { pvpReq('DELETE', 'pvp/rooms/' + code).catch(function () {}); return false; }
+      await pvpEnterRoom(code, true);
+      return true;
+    }
+    await pvpReq('DELETE', 'pvp/rooms/' + code); // 對方剛好被別人配走了
+    if (seq !== pvp.seq) return false;
+    if (mine) mine = await pvpEnqueue();          // 自己已經鎖住了：重新排隊
+  }
+  return mine || false;
+}
+
+// 建立房間；回傳房間代碼（代碼剛好有人用就換一個）
+async function pvpCreateRoom(guestUid, isPrivate) {
+  for (let i = 0; i < 6; i++) {
+    const code = pvpRandomCode();
+    const body = { host: pvp.uid, mode: pvp.mode, seed: pvpRandomSeed(), created: PVP_SV, v: PVP_VER, private: isPrivate,
+                   state: 'wait', round: 1, players: {} };
+    body.players[pvp.uid] = pvpPlayerInfo();
+    if (guestUid) body.guest = guestUid;
+    const r = await pvpReq('PUT', 'pvp/rooms/' + code, body);
+    if (r.status === 200) return code;
+    if (r.status !== 401) throw pvpErr('http' + r.status);
+  }
+  throw pvpErr('code');
+}
+
+// 建立房間（和朋友對戰）：顯示代碼，等朋友加入
+async function pvpCreatePrivate() {
+  const seq = ++pvp.seq;
+  pvpStopRoom();
+  pvpShow('busy');
+  try {
+    await pvpEnsureMe();
+    if (seq !== pvp.seq) return;
+    const code = await pvpCreateRoom(null, true);
+    if (seq !== pvp.seq) { pvpReq('DELETE', 'pvp/rooms/' + code).catch(function () {}); return; }
+    await pvpEnterRoom(code, true);
+    pvpShow('hostwait');
+  } catch (e) {
+    if (seq === pvp.seq) pvpFail(pvpErrText(e));
+  }
+}
+
+// 輸入房間代碼加入
+async function pvpJoinCode(text) {
+  const code = String(text || '').toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/O/g, '0').replace(/I/g, '1');
+  if (!/^[A-Z0-9]{5}$/.test(code)) { pvp.note = '房間代碼是 5 個英文字母或數字。'; pvpRender(); return; }
+  const seq = ++pvp.seq;
+  pvpStopRoom();
+  pvpShow('busy');
+  try {
+    await pvpEnsureMe();
+    if (seq !== pvp.seq) return;
+    const r = await pvpReq('GET', 'pvp/rooms/' + code);
+    if (seq !== pvp.seq) return;
+    const d = r.data;
+    if (r.status !== 200) throw pvpErr('http' + r.status);
+    if (!d) return pvpFail('找不到房間「' + code + '」，請確認代碼有沒有打錯。');
+    if (d.v !== PVP_VER) return pvpFail('對方的遊戲版本和你不同，請兩個人都更新到最新版再試。');
+    if (d.host === pvp.uid) return pvpFail('這是你自己建立的房間，把代碼告訴朋友吧！');
+    if (d.guest && d.guest !== pvp.uid) return pvpFail('這個房間已經有人了。');
+    if (!d.guest) {
+      const g = await pvpReq('PUT', 'pvp/rooms/' + code + '/guest', pvp.uid);
+      if (seq !== pvp.seq) return;
+      if (g.status !== 200) return pvpFail('這個房間已經有人了。');
+    }
+    pvp.mode = d.mode;
+    await pvpEnterRoom(code, false);
+  } catch (e) {
+    if (seq === pvp.seq) pvpFail(pvpErrText(e));
+  }
+}
+
+/* ---- 房間 ---- */
+async function pvpEnterRoom(code, isHost) {
+  pvp.room = code;
+  pvp.host = isHost;
+  pvp.data = null;
+  pvp.oppUid = '';
+  pvp.lastOpp = null;
+  pvp.round = 0;
+  pvp.starting = false;
+  pvp.rematchFor = 0;
+  pvp.enteredAt = Date.now();
+  if (!isHost) {
+    const r = await pvpReq('PATCH', 'pvp/rooms/' + code + '/players/' + pvp.uid, pvpPlayerInfo());
+    if (r.status !== 200) throw pvpErr('http' + r.status);
+  }
+  pvp.stopStream = pvpListen('pvp/rooms/' + code, function (d) { if (pvp.room === code) pvpOnRoom(d); });
+  pvpShow('joining');
+}
+
+// 房間的資料變了
+function pvpOnRoom(d) {
+  pvp.data = d;
+  if (!d) { // 房間被刪掉了：房主離開
+    if (pvp.phase === 'pre' || pvp.phase === 'count' || pvp.phase === 'run' || pvp.phase === 'done') { pvp.oppLost = true; return; }
+    if (pvp.phase === 'end') { pvp.oppLost = true; pvp.note = '對手已經離開了。'; pvpRender(); return; }
+    if (pvp.view === 'joining' || pvp.view === 'hostwait') pvpFail('房間已經關閉了。');
+    return;
+  }
+  pvp.mode = d.mode === 'survival' ? 'survival' : 'race';
+  pvp.oppUid = (pvp.host ? d.guest : d.host) || '';
+  const players = d.players || {}, me = players[pvp.uid], opp = pvp.oppUid ? players[pvp.oppUid] : null;
+  if (opp) pvp.lastOpp = opp;
+  if (pvp.phase === 'end' && opp && opp.st === 'left' && !pvp.oppLost) { // 看結果時對手走了：不能再戰一場
+    pvp.oppLost = true;
+    pvp.note = '對手已經離開了。';
+  }
+  if (pvp.host && me && opp && opp.st !== 'left') {
+    if (d.state === 'wait' && !pvp.starting) { // 兩個人都到了：開始
+      pvp.starting = true;
+      pvpReq('PATCH', pvpRoomPath(), { state: 'go', start: PVP_SV }, 'print=silent').catch(function () { pvp.starting = false; });
+    } else if (d.state === 'go' && me.again === d.round && opp.again === d.round && pvp.rematchFor !== d.round) { // 兩個人都想再戰一場
+      pvp.rematchFor = d.round;
+      pvpReq('PATCH', pvpRoomPath(), { round: d.round + 1, seed: pvpRandomSeed(), start: PVP_SV }, 'print=silent').catch(function () { pvp.rematchFor = 0; });
+    }
+  }
+  if (d.state === 'go' && typeof d.start === 'number' && d.round !== pvp.round) pvpBeginRound(d);
+  if (opp && opp.r === pvp.round && pvp.round) pvpOppSample(opp);
+  if (pvp.open && pvp.view !== 'home') pvpRender();
+}
+
+// 新的一輪：算好路線，先顯示對手是誰，PVP_SHOW_MS 後倒數
+function pvpBeginRound(d) {
+  pvp.round = d.round;
+  pvp.seed = d.seed;
+  pvp.startServer = d.start + PVP_SHOW_MS + PVP_COUNT_MS;
+  pvp.phase = 'pre';
+  pvp.myEnd = '';
+  pvp.finMs = 0;
+  pvp.stun = 0;
+  pvp.result = null;
+  pvp.again = false;
+  pvp.ghost = null;
+  pvp.oppLost = false;
+  pvp.note = '';
+  pvp.lastBeep = '';
+  pvp.course = pvpBuildCourse(d.seed, pvp.mode);
+  pvpReq('PATCH', pvpRoomPath('players/' + pvp.uid),
+         { r: d.round, st: 'wait', d: 0, y: 0, sc: 0, co: 0, fin: null, again: null, ch: character.id, ts: Math.round(pvpNow()) }, 'print=silent').catch(function () {});
+  pvpShow('match');
+}
+
+// 兩個人一樣的路線（只看種子；間距照「沒有加成的速度」算，所以每個角色遇到的障礙物位置都一樣）。
+// 和 buildPlan 一樣，每一組都抽同樣多次亂數；弧形金幣照自己角色的跳躍軌跡擺（位置一樣、高度跟著自己的跳躍力）
+function pvpBuildCourse(seed, mode) {
+  const rng = seededRandom(seed), pick = function (a, b) { return a + rng() * (b - a); };
+  const jumpMul = character.stats.jumpMul;
+  const end = mode === 'race' ? PVP_RACE_UNITS - 300 : PVP_COURSE_UNITS;
+  const out = { obstacles: [], coins: [] };
+  let wx = 640;
+  for (;;) {
+    const v = Math.min(MAX_SPEED, Math.sqrt(START_SPEED * START_SPEED + 2 * ACCELERATION * wx));
+    const progress = (v - START_SPEED) / (MAX_SPEED - START_SPEED);
+    const maxGroup = progress < 0.25 ? 1 : progress < 0.55 ? 2 : 3; // 和無盡模式一樣：越快越可能連續 2~3 個紙箱
+    const rFly = rng(), rCount = rng(), gap = v * pick(GAP_TIME_MIN, GAP_TIME_MAX);
+    const rollArc = rng(), rollRow = rng(), rollFlyer = rng(), rowN = 3 + Math.floor(rng() * 3);
+    const sizes = [];
+    for (let i = 0; i < 3; i++) sizes.push([Math.round(pick(BOX_W_MIN, BOX_W_MAX)), Math.round(pick(BOX_H_MIN, BOX_H_MAX))]);
+    const isFlyer = wx * SCORE_PER_UNIT >= FLYER_MIN_SCORE && rFly < FLYER_CHANCE;
+    const count = 1 + Math.floor(rCount * maxGroup);
+    const group = [];
+    let groupW = 0;
+    if (isFlyer) {
+      group.push({ type: 'flyer', wx: wx, alt: FLYER_ALTITUDE, w: FLYER_W, h: FLYER_H });
+      groupW = FLYER_W;
+    } else {
+      for (let i = 0; i < count; i++) {
+        group.push({ type: 'box', wx: wx + groupW, alt: 0, w: sizes[i][0], h: sizes[i][1] });
+        groupW += sizes[i][0];
+      }
+    }
+    if (wx + groupW > end) break;
+    for (let i = 0; i < group.length; i++) out.obstacles.push(group[i]);
+    const mid = wx + groupW / 2;
+    if (!isFlyer && rollArc < COIN_ARC_CHANCE) {
+      const arc = arcCoinOffsets(v, jumpMul);
+      for (let k = 0; k < arc.length; k++) out.coins.push({ wx: mid + arc[k][0], y: arc[k][1] });
+    }
+    if (isFlyer && rollFlyer < COIN_FLYER_CHANCE) {
+      for (let k = -1; k <= 1; k++) out.coins.push({ wx: mid + k * 16, y: 9 });
+    }
+    const rowCenter = wx + groupW + gap / 2;
+    if (rollRow < COIN_ROW_CHANCE && rowCenter + 60 < end) {
+      for (let k = 0; k < rowN; k++) out.coins.push({ wx: rowCenter + (k - (rowN - 1) / 2) * 20, y: 12 });
+    }
+    wx += groupW + gap;
+  }
+  out.coins.sort(function (a, b) { return a.wx - b.wx; });
+  return out;
+}
+
+/* ---- 跑步 ---- */
+// 倒數開始：關掉面板、開一局（無盡模式的手感，但照對戰的路線放障礙物；道具不使用）
+function pvpStartRun() {
+  pvpHidePanel();
+  closeAllPanels();
+  if (!pvp.run) pvp.prevMode = mode;
+  pvp.run = true;
+  pvp.phase = 'count';
+  mode = 'endless'; // 不用 setMode：不要存起來，結束後換回原本的模式
+  startGame();
+  pvp.ci = 0;
+  pvp.cc = 0;
+  pvp.lastFrame = pvpNow();
+}
+
+// 商店買的道具這一局不使用（startGame 呼叫）
+function pvpNoItems() {
+  active = {};
+  player.bubble = false;
+  player.dashTime = 0;
+}
+
+// update() 一開始呼叫：倒數中、撞到停下來時，場景不動（回傳 true）
+function pvpHold(dt) {
+  if (pvp.phase === 'count') {
+    if (pvpNow() < pvp.startServer) return true;
+    pvp.phase = 'run';
+    pvp.goT = 0.8;
+    pvpSend(true);
+  }
+  if (pvp.stun > 0) {
+    pvp.stun = Math.max(0, pvp.stun - dt);
+    if (player.flash > 0) player.flash = Math.max(0, player.flash - dt);
+    if (pvp.stun === 0) pvpSend(true);
+    return true;
+  }
+  return pvp.phase !== 'run';
+}
+
+// update() 裡取代無盡模式產生障礙物：照路線把快進畫面的障礙物、金幣放上場；檢查終點、時間
+function pvpUpdateRun() {
+  const c = pvp.course, edge = viewW + 40;
+  while (pvp.ci < c.obstacles.length && c.obstacles[pvp.ci].wx - distance + playerX < edge) {
+    const o = c.obstacles[pvp.ci++];
+    obstacles.push({ type: o.type, x: o.wx - distance + playerX, alt: o.alt, w: o.w, h: o.h });
+  }
+  while (pvp.cc < c.coins.length && c.coins[pvp.cc].wx - distance + playerX < edge) {
+    const k = c.coins[pvp.cc++];
+    coins.push({ x: k.wx - distance + playerX, y: k.y, phase: rand(0, 6.28), pulled: false });
+  }
+  if (pvp.mode === 'race' && distance >= PVP_RACE_UNITS) pvpFinishRun('fin');
+  else if (pvp.mode === 'survival' && pvpNow() - pvp.startServer >= PVP_SURVIVAL_MAX * 1000) pvpFinishRun('time');
+}
+
+// 競速賽撞到：停 PVP_STUN 秒（撞到的那一組變半透明，不會再撞一次）
+function pvpStun(hit) {
+  breakGroup(hit);
+  pvp.stun = PVP_STUN;
+  pvp.stunPop = PVP_STUN;
+  player.flash = PVP_STUN + 0.3;
+  shakeScreen(6, 0.35);
+  haptic('heavy');
+  pvpSend(true);
+}
+
+// 生存賽撞到（endGame 呼叫）：出局，等對手跑完
+function pvpOut() {
+  if (pvp.phase !== 'run') return;
+  pvp.phase = 'done';
+  pvp.myEnd = 'out';
+  pvpSend(true);
+  setTimeout(pvpAfterRun, 1200);
+}
+
+// 自己這一輪跑完了：fin 到終點、time 生存賽時間到、dnf 競速賽來不及跑完、stop 對手離開了
+function pvpFinishRun(kind) {
+  if (pvp.phase !== 'run') return;
+  pvp.phase = 'done';
+  pvp.myEnd = kind;
+  if (kind === 'fin') pvp.finMs = Math.round(pvpNow() - pvp.startServer); // 取整數毫秒：兩邊顯示的時間才一樣
+  state = 'over';
+  overAt = performance.now();
+  saveWallet();
+  if (kind === 'fin' || kind === 'time') {
+    celebrate(1.4);
+    playClearSound();
+    haptic('success');
+  }
+  pvpSend(true);
+  setTimeout(pvpAfterRun, kind === 'stop' ? 300 : 1000);
+}
+
+function pvpAfterRun() {
+  if (pvp.phase !== 'done') return;
+  if (!pvpCheckEnd()) pvpShow('wait');
+}
+
+// 送出自己的位置、分數（跑步時每 PVP_SEND_MS 一次；狀態改變時馬上送）
+function pvpSend(force) {
+  if (!pvp.room || !pvp.uid || !pvp.round) return;
+  const now = performance.now();
+  if (pvp.sending) { if (force) pvp.pendingSend = true; return; }
+  if (!force && now - pvp.sendAt < PVP_SEND_MS) return;
+  pvp.sendAt = now;
+  pvp.sending = true;
+  const st = pvp.phase === 'done' || pvp.phase === 'end' ? pvp.myEnd : pvp.stun > 0 ? 'stun' : pvp.phase === 'run' ? 'run' : 'wait';
+  const body = { d: Math.round(distance), y: Math.round(player.y), vy: Math.round(player.vy), sc: Math.floor(score), co: runCoins, st: st, ts: Math.round(pvpNow()), r: pvp.round };
+  if (pvp.finMs) body.fin = Math.round(pvp.finMs);
+  pvpReq('PATCH', pvpRoomPath('players/' + pvp.uid), body, 'print=silent').catch(function () {}).then(function () {
+    pvp.sending = false;
+    if (pvp.pendingSend) { pvp.pendingSend = false; pvpSend(true); }
+  });
+}
+
+// 收到對手的新位置：記下來，估計他的速度（畫影子時往前推算，看起來才順）
+function pvpOppSample(o) {
+  const g = pvp.ghost || (pvp.ghost = { last: null, v: 0, d: o.d || 0, y: 0 });
+  const ts = o.ts || 0;
+  if (g.last && ts === g.last.ts && o.st === g.last.st) return;
+  if (g.last && ts > g.last.ts) {
+    const sec = (ts - g.last.ts) / 1000;
+    if (sec > 0.05) g.v = Math.max(0, Math.min(1600, ((o.d || 0) - g.last.d) / sec));
+  }
+  g.last = { d: o.d || 0, y: o.y || 0, vy: o.vy || 0, ts: ts, st: o.st };
+}
+
+function pvpGhostStep(dt) {
+  const g = pvp.ghost;
+  if (!g || !g.last) return;
+  let target = g.last.d;
+  if (g.last.st === 'run') target += g.v * Math.min(0.6, Math.max(0, (pvpNow() - g.last.ts) / 1000));
+  g.d = Math.abs(target - g.d) > 500 ? target : g.d + (target - g.d) * Math.min(1, dt * 12);
+  // 高度：從最後一筆的高度和垂直速度，照重力往前推算（落地就停在地上）
+  let ty = g.last.y;
+  if (g.last.st === 'run' && (g.last.y > 0 || g.last.vy > 0)) {
+    const t = Math.min(1, Math.max(0, (pvpNow() - g.last.ts) / 1000));
+    ty = Math.max(0, g.last.y + g.last.vy * t - GRAVITY * t * t / 2);
+  }
+  g.y += (ty - g.y) * Math.min(1, dt * 20);
+}
+
+// 每一幀都呼叫（不管有沒有在跑）
+function pvpFrame(dt) {
+  if (pvp.goT > 0) pvp.goT = Math.max(0, pvp.goT - dt);
+  if (pvp.stunPop > 0) pvp.stunPop = Math.max(0, pvp.stunPop - dt);
+  if (!pvp.room) {
+    if (pvp.open && pvp.view === 'search') pvpTickRender();
+    return;
+  }
+  const now = pvpNow();
+  if (pvp.phase === 'pre' && now >= pvp.startServer - PVP_COUNT_MS) pvpStartRun();
+  if (pvp.phase === 'run' || pvp.phase === 'count') {
+    // 畫面停了太久（App 跑到背景、分頁被切走）：對手那邊已經當作你離線了
+    if (now - pvp.lastFrame > PVP_LOST_MS - 2000 && pvp.phase === 'run') {
+      pvp.myEnd = 'left';
+      pvp.phase = 'done';
+      state = 'over';
+      overAt = performance.now();
+      saveWallet();
+      pvpSend(true);
+      pvp.note = '連線中斷太久了，這一場不算。';
+      pvpShowResult();
+      return;
+    }
+    pvp.lastFrame = now;
+    if (pvp.phase === 'run') pvpSend(false);
+  }
+  pvpGhostStep(dt);
+  if (pvp.phase === 'run' || pvp.phase === 'done') pvpCheckEnd();
+  // 快速配對當房主：對手一直沒進來（可能剛好關掉遊戲）就重新找
+  if (pvp.host && pvp.data && pvp.data.state === 'wait' && !pvp.data.private && Date.now() - pvp.enteredAt > PVP_HOST_WAIT) {
+    pvpLeaveRoom();
+    pvpFind();
+    return;
+  }
+  if (pvp.open) pvpTickRender();
+}
+
+// 檢查這一輪是不是結束了（結束就顯示結果，回傳 true）
+function pvpCheckEnd() {
+  const now = pvpNow(), opp = pvpOpp();
+  const oppDone = !!(opp && opp.r === pvp.round && PVP_DONE[opp.st] && opp.st !== 'left');
+  if (!pvp.oppLost && (!pvp.data || !opp || opp.st === 'left' ||
+      (!oppDone && now > pvp.startServer + 5000 && now - (opp.ts || 0) > PVP_LOST_MS))) pvp.oppLost = true;
+  if (pvp.phase === 'run') {
+    if (pvp.oppLost) { pvpFinishRun('stop'); return false; } // 對手離開了：直接結束（算你贏）
+    if (pvp.mode === 'race' && oppDone && opp.st === 'fin' && now > pvp.startServer + (opp.fin || 0) + PVP_LATE_FINISH * 1000) pvpFinishRun('dnf');
+    return false;
+  }
+  if (pvp.phase === 'done' && (oppDone || pvp.oppLost)) { pvpShowResult(); return true; }
+  return false;
+}
+
+/* ---- 結果 ---- */
+function pvpTimeText(ms) {
+  if (!ms || !isFinite(ms)) return '未完成';
+  const s = ms / 1000, m = Math.floor(s / 60);
+  return (m ? m + ':' + (s - m * 60 < 10 ? '0' : '') : '') + (s - m * 60).toFixed(2) + (m ? '' : ' 秒');
+}
+
+// 比三項：每一項贏的人得 1 分（一樣就都不得分），得分多的人獲勝
+function pvpComputeResult() {
+  const opp = pvpOpp() || {};
+  const me = { d: distance, sc: Math.floor(score), co: runCoins, fin: pvp.myEnd === 'fin' ? pvp.finMs : 0 };
+  const them = { d: opp.d || 0, sc: opp.sc || 0, co: opp.co || 0, fin: opp.st === 'fin' ? opp.fin || 0 : 0 };
+  const m = function (u) { return Math.floor(u / RANK_UNITS_PER_M); };
+  const rows = [];
+  if (pvp.mode === 'race') {
+    const a = me.fin || Infinity, b = them.fin || Infinity;
+    rows.push({ label: '時間', mine: pvpTimeText(me.fin), theirs: pvpTimeText(them.fin), win: a < b ? 1 : a > b ? -1 : 0 });
+  } else {
+    rows.push({ label: '距離', mine: m(me.d) + ' 公尺', theirs: m(them.d) + ' 公尺', win: Math.sign(m(me.d) - m(them.d)) });
+  }
+  rows.push({ label: '分數', mine: String(me.sc), theirs: String(them.sc), win: Math.sign(me.sc - them.sc) });
+  rows.push({ label: '金幣', mine: String(me.co), theirs: String(them.co), win: Math.sign(me.co - them.co) });
+  let a = 0, b = 0;
+  rows.forEach(function (r) { if (r.win > 0) a++; else if (r.win < 0) b++; });
+  let outcome = a > b ? 'win' : a < b ? 'lose' : 'draw', reason = '';
+  if (pvp.myEnd === 'left') { outcome = 'lose'; reason = '你離線了'; }
+  else if (pvp.oppLost && !(opp.r === pvp.round && PVP_DONE[opp.st] && opp.st !== 'left')) { outcome = 'win'; reason = '對手離開了'; }
+  return { rows: rows, a: a, b: b, outcome: outcome, reason: reason, oppName: opp.name || '對手', oppCh: opp.ch || 'cat' };
+}
+
+function pvpShowResult() {
+  if (pvp.phase === 'end') return;
+  pvp.phase = 'end';
+  pvp.result = pvpComputeResult();
+  const prefs = pvpPref();
+  const k = pvp.result.outcome === 'win' ? 'w' : pvp.result.outcome === 'lose' ? 'l' : 'd';
+  prefs[k] = (prefs[k] || 0) + 1;
+  pvpSavePref(prefs);
+  if (pvp.result.outcome === 'win') { celebrate(2.2); playClearSound(); haptic('success'); }
+  pvpShow('result');
+}
+
+// 再戰一場：兩個人都按了，房主就開新的一輪（新路線）
+function pvpAgain() {
+  if (!pvp.room || !pvp.data || pvp.oppLost) return;
+  pvp.again = true;
+  pvpReq('PATCH', pvpRoomPath('players/' + pvp.uid), { again: pvp.round }, 'print=silent').catch(function () {});
+  pvpRender();
+}
+
+/* ---- 離開 ---- */
+// 停掉監聽、離開房間（還在跑就告訴對手「離開了」；房主順便把房間刪掉）
+function pvpLeaveRoom() {
+  const room = pvp.room;
+  if (room) {
+    if (pvp.phase !== 'end' && pvp.round && !PVP_DONE[pvp.myEnd]) {
+      pvpReq('PATCH', 'pvp/rooms/' + room + '/players/' + pvp.uid, { st: 'left', ts: Math.round(pvpNow()) }, 'print=silent').catch(function () {});
+    }
+    if (pvp.host) {
+      setTimeout(function () { pvpReq('DELETE', 'pvp/rooms/' + room).catch(function () {}); }, 400);
+    } else if (!pvp.round || pvp.phase === 'end') {
+      pvpReq('PATCH', 'pvp/rooms/' + room + '/players/' + pvp.uid, { st: 'left' }, 'print=silent').catch(function () {});
+    }
+  }
+  pvpStopRoom();
+}
+
+function pvpStopRoom() {
+  if (pvp.stopStream) pvp.stopStream();
+  pvp.stopStream = null;
+  pvp.room = '';
+  pvp.data = null;
+  pvp.round = 0;
+  pvp.phase = '';
+  pvp.lastOpp = null;
+  pvp.ghost = null;
+  if (pvp.run) { // 回到原本的模式、待機畫面
+    pvp.run = false;
+    mode = pvp.prevMode;
+    resetToIdle();
+  }
+}
+
+// 取消找對手（排隊中就把排隊的資料刪掉）
+function pvpCancel() {
+  const wasSearching = pvp.view === 'search' && pvp.uid;
+  pvp.seq++;
+  if (wasSearching) pvpReq('DELETE', pvpQueuePath()).catch(function () {});
+  pvpLeaveRoom();
+  pvpShow('home');
+}
+
+function pvpFail(msg) {
+  pvp.seq++;
+  pvpLeaveRoom();
+  pvp.msg = msg;
+  pvpShow('error');
+}
+
+// 關掉遊戲、重新整理時：盡量告訴對手（送不到就靠對手那邊的「太久沒消息」判斷）
+window.addEventListener('pagehide', function () {
+  if (cloudIsNative() || !pvp.uid) return;
+  let a = null;
+  try { a = JSON.parse(localStorage.getItem(PVP_AUTH_KEY) || 'null'); } catch (err) { return; }
+  if (!a || !a.token) return;
+  const send = function (method, path, body) {
+    try { fetch(PVP_DB + '/' + path + '.json?print=silent&auth=' + encodeURIComponent(a.token), { method: method, body: body ? JSON.stringify(body) : undefined, keepalive: true }); } catch (err) { /* 送不出去就算了 */ }
+  };
+  if (pvp.view === 'search') send('DELETE', pvpQueuePath());
+  if (pvp.room && pvp.host) send('DELETE', pvpRoomPath()); // 房主離開：房間刪掉（對手那邊會當作你離開了）
+  else if (pvp.room && pvp.round && !PVP_DONE[pvp.myEnd]) send('PATCH', pvpRoomPath('players/' + pvp.uid), { st: 'left' });
+});
+
+/* ---- 面板（網頁的 DOM，和排行榜一樣的樣式） ---- */
+function pvpBuildPanel() {
+  const css = document.createElement('style');
+  css.textContent = [
+    '#pvp-panel { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; box-sizing: border-box;',
+    '  padding: max(12px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(12px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));',
+    '  background: rgba(29, 22, 40, 0.6); touch-action: pan-y; }',
+    '#pvp-panel[hidden] { display: none; }',
+    '#pvp-panel .cloud-card { max-width: 420px; }',
+    '.pvp-me { border: 2px solid #3d3552; background: #fff; padding: 6px 10px; margin: 0 0 8px; }',
+    '.pvp-me small { display: block; color: #6b6485; font-size: 12px; line-height: 1.45; }',
+    '.pvp-rec { float: right; font: 700 13px "Courier New", Menlo, monospace; color: #6b6485; }',
+    '.pvp-desc { min-height: 2.9em; }',
+    '.pvp-big { font-size: 21px; font-weight: 800; text-align: center; margin: 2px 0 6px !important; }',
+    '.pvp-dots::after { content: ""; animation: pvpdots 1.2s steps(4) infinite; }',
+    '@keyframes pvpdots { 0% { content: ""; } 25% { content: "．"; } 50% { content: "．．"; } 75% { content: "．．．"; } }',
+    '.pvp-code { font: 800 40px/1.2 "Courier New", Menlo, monospace; letter-spacing: 10px; text-align: center; border: 3px dashed #3d3552;',
+    '  background: #fff; padding: 6px 0 6px 10px; margin: 0 0 8px; -webkit-user-select: all; user-select: all; }',
+    '.pvp-vs { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 8px; margin: 6px 0 10px; text-align: center; }',
+    '.pvp-side { border: 2px solid #3d3552; background: #fff; padding: 8px 4px; min-width: 0; }',
+    '.pvp-side img { width: 54px; height: 40px; object-fit: contain; image-rendering: pixelated; }',
+    '.pvp-side b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+    '.pvp-side small { color: #6b6485; font-size: 12px; }',
+    '.pvp-side.me { background: #fff6dc; }',
+    '.pvp-x { font: 900 22px "Courier New", Menlo, monospace; color: #e5484d; }',
+    '.pvp-table { width: 100%; border-collapse: collapse; background: #fff; border: 2px solid #3d3552; margin: 0 0 10px; table-layout: fixed; }',
+    '.pvp-table th, .pvp-table td { padding: 6px 6px; border-bottom: 1px dashed #e2dccd; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }',
+    '.pvp-table th { font-size: 12px; color: #6b6485; }',
+    '.pvp-table th:first-child, .pvp-table td:first-child { width: 22%; font-weight: 700; color: #3d3552; }',
+    '.pvp-table td { font: 700 15px "Courier New", Menlo, monospace; }',
+    '.pvp-table td.w { background: #e3f6e8; color: #1f7a3c; }',
+    '.pvp-table td.w::before { content: "★ "; }',
+    '.pvp-banner { font-size: 28px; font-weight: 900; text-align: center; padding: 6px; border: 3px solid #3d3552; margin: 0 0 4px; }',
+    '.pvp-banner.win { background: #ffd23f; } .pvp-banner.lose { background: #e2dccd; } .pvp-banner.draw { background: #fff; }',
+    '.pvp-join { margin: 0 0 8px; }',
+    '.pvp-join input:not(:placeholder-shown) { text-transform: uppercase; letter-spacing: 3px; font-family: "Courier New", Menlo, monospace; }'
+  ].join('\n');
+  document.head.appendChild(css);
+  const box = document.createElement('div');
+  box.id = 'pvp-panel';
+  box.hidden = true;
+  box.innerHTML = '<div class="cloud-card" role="dialog" aria-modal="true" aria-labelledby="pvp-title">' +
+    '<div class="cloud-head"><b id="pvp-title">線上對戰</b><button type="button" class="cloud-x" data-act="close" aria-label="關閉">✕</button></div>' +
+    '<div class="pvp-body" aria-live="polite"></div></div>';
+  document.body.appendChild(box);
+  box.addEventListener('click', function (e) {
+    const b = e.target.closest('[data-act]');
+    if (b) pvpAction(b.getAttribute('data-act'));
+    else if (e.target === box && (pvp.view === 'home' || pvp.view === 'error')) pvpHidePanel();
+  });
+  box.addEventListener('submit', function (e) {
+    e.preventDefault();
+    const input = box.querySelector('.pvp-join input');
+    if (input) pvpJoinCode(input.value);
+  });
+  box.addEventListener('input', function (e) {
+    if (e.target.matches('.pvp-join input')) pvp.codeDraft = e.target.value;
+  });
+  // 面板開著時，鍵盤不要控制後面的遊戲（Esc 關閉）
+  window.addEventListener('keydown', function (e) {
+    if (!pvp.open) return;
+    e.stopImmediatePropagation();
+    if (e.code === 'Escape') pvpAction('close');
+  }, true);
+}
+
+function pvpOpenPanel() {
+  if (maint.locked) return;
+  if (!pvp.open) closeAllPanels();
+  if (!document.getElementById('pvp-panel')) pvpBuildPanel();
+  pvp.open = true;
+  document.getElementById('pvp-panel').hidden = false;
+  if (!pvp.room && pvp.view !== 'search' && pvp.view !== 'busy') {
+    pvp.view = 'home';
+    pvp.note = '';
+    const p = pvpPref();
+    if (p.mode === 'race' || p.mode === 'survival') pvp.mode = p.mode;
+  }
+  if (cloud.user && rank.profile === undefined) rankEnsureMine().then(function () { if (!pvp.room) pvp.name = pvpMyName(); pvpRender(); }).catch(function () {});
+  pvpRender();
+}
+
+function pvpHidePanel() {
+  pvp.open = false;
+  const box = document.getElementById('pvp-panel');
+  if (box) box.hidden = true;
+}
+
+function pvpShow(view) {
+  pvp.view = view;
+  if (!pvp.open) {
+    if (!document.getElementById('pvp-panel')) pvpBuildPanel();
+    closeAllPanels();
+    pvp.open = true;
+    document.getElementById('pvp-panel').hidden = false;
+  }
+  pvpRender();
+}
+
+function pvpAction(act) {
+  if (act === 'close') {
+    if (pvp.view === 'search' || pvp.view === 'busy' || pvp.view === 'joining' || pvp.view === 'hostwait') pvpCancel();
+    else if (pvp.view === 'match' || pvp.view === 'wait' || pvp.view === 'result') pvpLeaveRoom();
+    pvp.view = 'home';
+    pvpHidePanel();
+  } else if (act === 'mode-race' || act === 'mode-survival') {
+    pvp.mode = act === 'mode-race' ? 'race' : 'survival';
+    const p = pvpPref();
+    p.mode = pvp.mode;
+    pvpSavePref(p);
+    pvpRender();
+  } else if (act === 'find') pvpFind();
+  else if (act === 'create') pvpCreatePrivate();
+  else if (act === 'cancel') pvpCancel();
+  else if (act === 'back') pvpShow('home');
+  else if (act === 'copy') {
+    const code = pvp.room;
+    const done = function () { pvp.note = '已經複製「' + code + '」了！'; pvpRender(); };
+    try { navigator.clipboard.writeText(code).then(done, function () { pvp.note = '請長按代碼複製。'; pvpRender(); }); } catch (err) { pvp.note = '請長按代碼複製。'; pvpRender(); }
+  } else if (act === 'leave') { pvpLeaveRoom(); pvpShow('home'); }
+  else if (act === 'again') pvpAgain();
+  else if (act === 'newmatch') { pvpLeaveRoom(); pvpFind(); }
+  else if (act === 'home') { pvpLeaveRoom(); pvp.view = 'home'; pvpHidePanel(); }
+}
+
+// 面板的人物卡：角色圖＋名字
+function pvpSide(name, ch, me) {
+  const c = CHARACTERS.find(function (x) { return x.id === ch; }) || CHARACTERS[0];
+  return '<div class="pvp-side' + (me ? ' me' : '') + '"><img alt="" src="' + rankIcon(c.id) + '"><b>' + pvpEsc(name) + '</b><small>' +
+         (me ? '你・' : '') + pvpEsc(c.name) + '</small></div>';
+}
+
+// 跑步中、等待時的即時數字（等對手跑完的畫面用）
+function pvpLiveRows() {
+  const opp = pvpOpp() || {}, m = function (u) { return Math.floor((u || 0) / RANK_UNITS_PER_M); };
+  const oppSt = opp.r === pvp.round ? opp.st : 'wait';
+  const stText = { run: '跑步中', stun: '撞到了！', out: '出局', fin: '到終點了', time: '時間到', dnf: '未完成', left: '離開了', wait: '準備中' };
+  const head = '<tr><th></th><th>你</th><th>' + pvpEsc(opp.name || '對手') + '</th></tr>';
+  const mine = pvp.mode === 'race' ? pvpTimeText(pvp.myEnd === 'fin' ? pvp.finMs : 0) : m(distance) + ' 公尺';
+  const theirs = pvp.mode === 'race' ? (oppSt === 'fin' ? pvpTimeText(opp.fin) : m(opp.d) + ' 公尺') : m(opp.d) + ' 公尺';
+  return '<table class="pvp-table">' + head +
+    '<tr><td>' + (pvp.mode === 'race' ? '時間' : '距離') + '</td><td>' + mine + '</td><td>' + theirs + '</td></tr>' +
+    '<tr><td>分數</td><td>' + Math.floor(score) + '</td><td>' + (opp.sc || 0) + '</td></tr>' +
+    '<tr><td>金幣</td><td>' + runCoins + '</td><td>' + (opp.co || 0) + '</td></tr>' +
+    '<tr><td>狀態</td><td>' + (stText[pvp.myEnd] || '') + '</td><td>' + (stText[oppSt] || '') + '</td></tr></table>';
+}
+
+// 每秒更新幾次會變的畫面（等待的秒數、倒數、對手的即時數字）；有輸入框的畫面不重畫（才不會打斷輸入）
+function pvpTickRender() {
+  if (pvp.view !== 'search' && pvp.view !== 'match' && pvp.view !== 'wait' && pvp.view !== 'joining') return;
+  const t = performance.now();
+  if (t - pvp.renderAt < 250) return;
+  pvpRender();
+}
+
+function pvpRender() {
+  const box = document.getElementById('pvp-panel');
+  if (!box || box.hidden) return;
+  pvp.renderAt = performance.now();
+  const body = box.querySelector('.pvp-body'), M = PVP_MODES[pvp.mode], v = pvp.view;
+  const note = pvp.note ? '<p class="cloud-msg">' + pvpEsc(pvp.note) + '</p>' : '';
+  let h = '';
+  if (v === 'home') {
+    const p = pvpPref(), named = cloud.user && rank.profile && rank.profile.name;
+    const rec = (p.w || p.l || p.d) ? '<span class="pvp-rec">' + (p.w || 0) + ' 勝 ' + (p.l || 0) + ' 敗' + (p.d ? ' ' + p.d + ' 平' : '') + '</span>' : '';
+    h = '<div class="pvp-me">' + rec + '你的名字：<b>' + pvpEsc(named ? rank.profile.name : (pvp.uid ? pvpMyName() : '路人（第一次連線時決定號碼）')) + '</b>' +
+        (named ? '' : '<small>綁定 Google 帳號、在「排行」取名字，對戰就會顯示你的名字。</small>') + '</div>' +
+        '<div class="rank-seg" role="group" aria-label="玩法">' +
+        '<button type="button" data-act="mode-race" aria-pressed="' + (pvp.mode === 'race') + '">競速賽</button>' +
+        '<button type="button" data-act="mode-survival" aria-pressed="' + (pvp.mode === 'survival') + '">生存賽</button></div>' +
+        '<p class="rank-sub pvp-desc">' + M.desc + '比' + (pvp.mode === 'race' ? '時間' : '距離') + '、分數、金幣三項，贏比較多項的人獲勝！</p>' +
+        '<button type="button" class="cloud-btn main" data-act="find">快速配對（和全世界的人對戰）</button>' +
+        '<button type="button" class="cloud-btn sub" data-act="create">建立房間（和朋友對戰）</button>' +
+        '<form class="rank-form pvp-join"><input type="text" maxlength="7" placeholder="輸入朋友的房間代碼" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="房間代碼" value="' + pvpEsc(pvp.codeDraft || '') + '">' +
+        '<button type="submit" class="cloud-btn sub">加入</button></form>' + note +
+        '<p class="cloud-fine">角色的能力照常使用；商店買的道具這一局不會用掉。撿到的金幣會存進錢包。對戰不算排行榜和最高分。' +
+        (portraitView ? '<br><b>建議把手機橫過來玩</b>：直向看得比較近，對戰時不會放慢。' : '') + '</p>';
+  } else if (v === 'search') {
+    const sec = Math.floor((Date.now() - pvp.searchSince) / 1000);
+    h = '<p class="pvp-big"><span class="pvp-dots">正在找對手</span></p>' +
+        '<p class="rank-sub" style="text-align:center">' + M.name + '・已經等了 ' + sec + ' 秒</p>' +
+        '<p class="cloud-fine">會和全世界正在找「' + M.name + '」對手的人配在一起。等太久的話，可以「建立房間」找朋友一起玩。</p>' +
+        '<button type="button" class="cloud-btn sub" data-act="cancel">取消</button>';
+  } else if (v === 'busy' || v === 'joining') {
+    h = '<p class="pvp-big"><span class="pvp-dots">' + (v === 'joining' ? '找到對手了！連線中' : '連線中') + '</span></p>' +
+        '<button type="button" class="cloud-btn sub" data-act="cancel">取消</button>';
+  } else if (v === 'hostwait') {
+    h = '<p class="rank-sub" style="text-align:center">房間代碼（' + M.name + '）</p><div class="pvp-code">' + pvpEsc(pvp.room) + '</div>' + note +
+        '<button type="button" class="cloud-btn sub" data-act="copy">複製代碼</button>' +
+        '<p class="rank-sub">把代碼告訴朋友，對方按「對戰」→ 輸入代碼 →「加入」，就會自動開始。</p>' +
+        '<p class="pvp-big" style="font-size:15px"><span class="pvp-dots">等朋友加入</span></p>' +
+        '<button type="button" class="cloud-btn sub" data-act="cancel">取消</button>';
+  } else if (v === 'match') {
+    const opp = pvpOpp() || {}, left = Math.max(0, Math.ceil((pvp.startServer - PVP_COUNT_MS - pvpNow()) / 1000));
+    h = '<p class="pvp-big">' + (pvp.round > 1 ? '第 ' + pvp.round + ' 場！' : '配對成功！') + '</p>' +
+        '<div class="pvp-vs">' + pvpSide(pvp.name, character.id, true) + '<span class="pvp-x">VS</span>' + pvpSide(opp.name || '對手', opp.ch, false) + '</div>' +
+        '<p class="rank-sub" style="text-align:center">' + M.name + '：' + M.desc + '<br><b>' + left + ' 秒後開始倒數</b></p>' +
+        '<button type="button" class="cloud-btn sub" data-act="leave">離開</button>';
+  } else if (v === 'wait') {
+    h = '<p class="pvp-big"><span class="pvp-dots">' + (pvp.myEnd === 'out' ? '出局了！等對手跑完' : '等對手跑完') + '</span></p>' + pvpLiveRows() +
+        '<p class="cloud-fine">' + (pvp.mode === 'race' ? '對手先到終點的話，你最多再跑 ' + PVP_LATE_FINISH + ' 秒；對手也一樣。' : '對手撞到或時間到，就會顯示結果。') + '</p>' +
+        '<button type="button" class="cloud-btn sub" data-act="leave">離開（看不到結果）</button>';
+  } else if (v === 'result' && pvp.result) {
+    const R = pvp.result, opp = pvpOpp() || {};
+    const title = R.outcome === 'win' ? '你贏了！' : R.outcome === 'lose' ? '你輸了…' : '平手！';
+    let rows = '<tr><th></th><th>你</th><th>' + pvpEsc(R.oppName) + '</th></tr>';
+    R.rows.forEach(function (r) {
+      rows += '<tr><td>' + r.label + '</td><td' + (r.win > 0 ? ' class="w"' : '') + '>' + pvpEsc(r.mine) + '</td><td' + (r.win < 0 ? ' class="w"' : '') + '>' + pvpEsc(r.theirs) + '</td></tr>';
+    });
+    const oppAgain = !pvp.oppLost && pvp.data && opp.again === pvp.round;
+    h = '<div class="pvp-banner ' + R.outcome + '">' + title + '</div>' +
+        '<p class="rank-sub" style="text-align:center">' + (R.reason ? R.reason + '・' : '') + M.name + '・你贏了 ' + R.a + ' 項，對手贏了 ' + R.b + ' 項</p>' +
+        '<table class="pvp-table">' + rows + '</table>' + note +
+        (pvp.oppLost || !pvp.data ? '' : pvp.again ? '<p class="pvp-big" style="font-size:15px"><span class="pvp-dots">等對手也按「再戰一場」</span></p>'
+          : '<button type="button" class="cloud-btn main" data-act="again">再戰一場' + (oppAgain ? '（對手想再戰！）' : '') + '</button>') +
+        '<button type="button" class="cloud-btn sub" data-act="newmatch">找新的對手</button>' +
+        '<button type="button" class="cloud-btn sub" data-act="home">回主畫面</button>';
+  } else {
+    h = '<p class="cloud-msg">' + pvpEsc(pvp.msg || '發生了一點問題。') + '</p><button type="button" class="cloud-btn sub" data-act="back">回上一步</button>';
+  }
+  const focused = document.activeElement && document.activeElement.matches && document.activeElement.matches('.pvp-join input');
+  if (focused) return; // 正在輸入代碼：不要重畫
+  body.innerHTML = h;
+}
+
+/* ---- 畫面上的東西（canvas） ---- */
+// 左上角「成就」右邊的「對戰」按鈕（放不下就放在「成就」下面）
+function pvpButtonRect() {
+  const ab = achButtonRect(), w = 64;
+  if (ab.y < safeTop + 20 && ab.x + ab.w + 8 + w <= scorePlateLeft() - 8) return { x: ab.x + ab.w + 8, y: ab.y, w: w, h: ab.h };
+  return { x: ab.x, y: ab.y + ab.h + 8, w: w, h: ab.h };
+}
+
+function drawPvpButton() {
+  if (!newsButtonVisible()) return;
+  const r = pvpButtonRect(), mid = r.y + r.h / 2;
+  fillBox(r.x, r.y, r.w, r.h, '#ffffff');
+  strokeBox(r.x, r.y, r.w, r.h, 2, COLOR_INK);
+  drawSprite(PVP_ICON, r.x + 7, mid - 7.5, PVP_ICON_PALETTE, 1.5);
+  drawText('對戰', r.x + 26, mid, 13, COLOR_INK, 'left', FONT_UI);
+}
+
+function pvpButtonTap(x, y) {
+  if (!newsButtonVisible()) return false;
+  const r = pvpButtonRect();
+  if (x < r.x - 4 || x > r.x + r.w + 4 || y < r.y - 4 || y > r.y + r.h + 4) return false;
+  pvpOpenPanel();
+  return true;
+}
+
+// 對手的影子：半透明的角色＋名字；跑出畫面時在畫面邊緣顯示他在前面、後面多遠
+function drawPvpGhost() {
+  const g = pvp.ghost, opp = pvpOpp();
+  if (!pvp.run || !g || !g.last || !opp || opp.r !== pvp.round || state === 'idle' || pvp.phase === 'count') return;
+  const c = CHARACTERS.find(function (x) { return x.id === opp.ch; }) || CHARACTERS[0];
+  const x = playerX + (g.d - distance), name = opp.name || '對手';
+  const gap = Math.round((g.d - distance) / RANK_UNITS_PER_M);
+  if (x > viewW - 4 || x < -STAND_W) { // 在畫面外：邊緣的小牌子
+    const ahead = x > 0, text = ahead ? name + ' ▶ +' + gap + 'm' : '◀ ' + name + ' ' + gap + 'm';
+    ctx.font = 'bold ' + Math.round(11 * K) + 'px ' + FONT_UI;
+    const w = Math.min(160, ctx.measureText(text).width / K + 14), y = groundY - 64;
+    const bx = ahead ? viewW - safeRight - 8 - w : safeLeft + 8;
+    withAlpha(0.82, function () { fillBox(bx, y, w, 18, ahead ? '#e5484d' : COLOR_HUD_DIM); });
+    drawTextFit(text, bx + w / 2, y + 9.5, 11, w - 8, '#ffffff', 'center', FONT_UI);
+    return;
+  }
+  let frame = 'stand';
+  if (g.last.st === 'run') frame = g.y > 1 ? 'jump' : (Math.floor(g.d / 24) % 2 ? 'runA' : 'runB');
+  const rows = c.sprites[frame] || c.sprites.stand, top = groundY - g.y - rows.length * PIXEL;
+  withAlpha(g.last.st === 'stun' && Math.floor(clock / 0.1) % 2 ? 0.2 : 0.45, function () { drawSprite(rows, x, top, c.palette, PIXEL); });
+  ctx.font = 'bold ' + Math.round(10 * K) + 'px ' + FONT_UI;
+  const w = Math.min(110, ctx.measureText(name).width / K + 10);
+  const nx = Math.max(safeLeft + 2, Math.min(viewW - safeRight - 2 - w, x + rows[0].length * PIXEL / 2 - w / 2));
+  withAlpha(0.75, function () { fillBox(nx, top - 17, w, 14, '#e5484d'); });
+  drawTextFit(name, nx + w / 2, top - 9.5, 10, w - 6, '#ffffff', 'center', FONT_UI);
+  if (g.last.st === 'out') drawText('出局', nx + w / 2, top - 26, 11, '#e5484d', 'center', FONT_UI);
+}
+
+// 對戰的 HUD：上方的雙方距離（競速賽多一條進度條）、開跑前的倒數、GO!、撞到時的「暈了」
+function drawPvpHud() {
+  if (!pvp.run || state === 'idle') return;
+  const opp = pvpOpp() || {}, now = pvpNow(), m = function (u) { return Math.floor((u || 0) / RANK_UNITS_PER_M); };
+  const oppD = pvp.ghost ? pvp.ghost.d : 0, oppName = opp.name || '對手';
+  if (pvp.mode === 'race') { // 進度條：你（深色）、對手（紅色）
+    const x0 = safeLeft + 10, x1 = viewW - safeRight - 10, y = safeTop + 3;
+    withAlpha(0.3, function () { fillBox(x0, y, x1 - x0, 4, theme.line || COLOR_INK); });
+    const pos = function (d) { return x0 + (x1 - x0) * Math.min(1, Math.max(0, d / PVP_RACE_UNITS)); };
+    fillBox(pos(oppD) - 2, y - 2, 4, 8, '#e5484d');
+    fillBox(x0, y, pos(distance) - x0, 4, theme.line || COLOR_INK);
+    fillBox(pos(distance) - 2, y - 2, 4, 8, theme.line || COLOR_INK);
+  }
+  if (pvp.phase !== 'count') { // 上方中間：雙方的距離
+    const runHudW = 34 + String(runCoins).length * 9 + 16, left = safeLeft + 14 + runHudW, right = scorePlateLeft() - 8;
+    let oppText = oppName + ' ' + m(oppD) + 'm';
+    if (opp.r === pvp.round && opp.st === 'out') oppText = oppName + ' 出局 ' + m(opp.d) + 'm';
+    else if (opp.r === pvp.round && opp.st === 'fin') oppText = oppName + ' 到終點';
+    else if (pvp.oppLost) oppText = oppName + ' 離線';
+    let text = '你 ' + m(distance) + 'm　' + oppText;
+    if (pvp.mode === 'survival' && pvp.phase === 'run') {
+      const leftS = Math.max(0, Math.ceil(PVP_SURVIVAL_MAX - (now - pvp.startServer) / 1000));
+      text += '　' + Math.floor(leftS / 60) + ':' + String(leftS % 60).padStart(2, '0');
+    }
+    const w = Math.max(60, right - left), cx = left + w / 2, y = safeTop + 22;
+    ctx.font = 'bold ' + Math.round(12 * K) + 'px ' + FONT_UI;
+    const tw = Math.min(w, ctx.measureText(text).width / K + 16);
+    withAlpha(0.85, function () { fillBox(cx - tw / 2, y - 11, tw, 22, COLOR_BG); });
+    drawTextFit(text, cx, y + 0.5, 12, tw - 10, COLOR_INK, 'center', FONT_UI);
+  }
+  const cx = viewW / 2, cy = Math.max(safeTop + 100, groundY * 0.45);
+  let big = '', k = 1;
+  if (pvp.phase === 'count') {
+    const left = (pvp.startServer - now) / 1000;
+    if (left > 0) {
+      const n = Math.ceil(left);
+      big = String(Math.min(3, n));
+      k = left - (n - 1);
+      const label = PVP_MODES[pvp.mode].name + '　對手：' + oppName;
+      ctx.font = 'bold ' + Math.round(13 * K) + 'px ' + FONT_UI;
+      const w = Math.min(viewW - 20, ctx.measureText(label).width / K + 20);
+      withAlpha(0.88, function () { fillBox(cx - w / 2, cy - 82, w, 24, COLOR_BG); });
+      drawTextFit(label, cx, cy - 70, 13, w - 12, COLOR_INK, 'center', FONT_UI);
+      if (big !== pvp.lastBeep) { pvp.lastBeep = big; playCountdownBeep(n); }
+    }
+  } else if (pvp.goT > 0) {
+    big = 'GO!';
+    k = pvp.goT / 0.8;
+    if (pvp.lastBeep !== 'GO') { pvp.lastBeep = 'GO'; playCountdownBeep(0); }
+  }
+  if (big) {
+    const size = 64 * (0.75 + 0.45 * k);
+    ctx.font = 'bold ' + Math.round(size * K) + 'px ' + FONT_UI;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    ctx.lineWidth = 6 * K;
+    ctx.strokeStyle = COLOR_INK;
+    ctx.strokeText(big, Math.round(cx * K), Math.round(cy * K));
+    ctx.fillStyle = big === 'GO!' ? '#ff5a5a' : '#ffd23f';
+    ctx.fillText(big, Math.round(cx * K), Math.round(cy * K));
+  }
+  if (pvp.stun > 0) { // 撞到：主角頭上顯示還要停幾秒
+    const t = '暈了！' + pvp.stun.toFixed(1);
+    drawText(t, playerX + STAND_W / 2, groundY - player.y - STAND_H - 14, 13, '#e5484d', 'center', FONT_UI);
+  }
 }
 
 /* ------------------------------ 雲端存檔（綁定 Google 帳號） ------------------------------ */
