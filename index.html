@@ -51,11 +51,12 @@
     第一次開啟會自動依序播：開場動畫 → 互動練習 → 遊戲說明（都可以跳過），之後可以在「設定」重看
   ◆ 公告（不在遊玩時，畫面角落的「公告」按鈕，或按 N）
     NEWS_UPDATES         每一版的更新內容，最新的放最上面：ver 版本、date 日期、title 標題、added 新增、fixed 修正。
-                         GAME_VERSION 自動用最上面那一筆的版本號；版本號一變，玩家下次打開遊戲會自動跳出公告一次，
+                         GAME_VERSION 自動用最上面那一筆的版本號；版本號變了，
                          「公告」按鈕也會亮紅點，比玩家上次看過的版本還新的內容會標 NEW
     NEWS_EVENTS          活動：title 標題、text 說明、go 按鈕帶玩家去哪裡（ultimate 終極魔王、boss Boss 戰、level 關卡、
                          endless 無盡模式、daily 每日任務、story 開場故事）、button 按鈕文字、color 左邊色條、ver 哪一版加的；
                          start／end（'YYYY-MM-DD'，可省略）是限時活動的期間：還沒開始、已經結束的都不顯示
+    每次打開遊戲會自動跳出「活動」（有新的重要通知就先看通知）；離開 EVENTS_POP_AWAY 分鐘以上再回來也會跳
     出新版本時：在 NEWS_UPDATES 最上面加一筆；有新活動就在 NEWS_EVENTS 加一筆，ver 寫新的版本號
   ◆ 線上對戰（左上角「對戰」，或按 V）
     PVP_RACE_M           競速賽要跑幾公尺；PVP_STUN 競速賽撞到停幾秒；PVP_LATE_FINISH 有人到終點後另一個人最多再跑幾秒
@@ -74,6 +75,13 @@
     SHARE_URL            成績圖、分享文字裡的遊戲網址
     SHARE_W、SHARE_H     成績圖的大小（1080×1350）；SHARE_BTN_H 按鈕高度
     App 由 ShareBridge.swift 打開 iOS 的分享選單；網頁用瀏覽器的分享，另外可以存圖片、複製文字
+  ◆ 選單與地圖（12/17）
+    畫面最下面一排：角色、商店（道具／入場券／造型）、任務（每日任務／成就）、排行、設定（音樂開關在這裡）
+    模式分頁的「線上對戰」打開對戰面板；卡片上的「關卡地圖」「Boss 地圖」（或按 L）打開地圖，MAP_PAGE 是一頁幾關
+  ◆ 每週排行榜獎勵（每週四維護時結算，照距離前 3 名打開遊戲會跳出禮物箱）
+    PRIZE_FROM           從哪一週開始結算；PRIZE_WEEKS 結算後幾週內可以領；PRIZE_TOP 前幾名有獎
+    PRIZE_COINS          第 1 名的金幣（或隨機道具）；第 2 名隨機道具或造型；PRIZE_TICKETS 第 3 名的入場券
+    領過的記在存檔（pixelRunnerPrize），跟著雲端存檔走；只讀排行榜，不用改 Firestore 的規則
   ◆ 系統維護與重要通知
     MAINT                每週定期維護：weekday 星期幾（0 是星期日）、hour／minute 幾點開始、minutes 維護多久、
                          warnMinutes 提前幾分鐘提醒、tz 時區（台灣 8）。維護中畫面顯示「系統維護中」和倒數，
@@ -3413,12 +3421,12 @@ function controlAt(x, y) {
 
 // 有沒有開著任何面板
 function anyPanelOpen() {
-  return pickerOpen || shopOpen || levelPanelOpen || dailyOpen || settingsOpen || cloud.open || rank.open || ach.open || style.open || pvp.open || !!news;
+  return map.open || pickerOpen || shopOpen || levelPanelOpen || dailyOpen || settingsOpen || cloud.open || rank.open || ach.open || style.open || pvp.open || !!news;
 }
 
 // 畫面上要不要顯示跳、蹲按鈕（操作方式是「按鈕」、而且沒有開著面板時）
 function controlsVisible() {
-  return controls.mode === 'buttons' && !anyPanelOpen() && !cutscene && !guide;
+  return controls.mode === 'buttons' && !anyPanelOpen() && !cutscene && !guide && (state === 'running' || !!tutorial); // 選單畫面不顯示（下面一排按鈕的位置）
 }
 
 // 跳或蹲按鈕現在是不是按著（畫成按下去的樣子）
@@ -3501,7 +3509,7 @@ function editPointerStart(id, x, y) {
 
 // 設定面板的版面：操作方式、按鈕大小、按鈕位置、開場動畫、遊戲教學、雲端存檔六列
 function settingsLayout() {
-  return panelLayout(6, 46, 330);
+  return panelLayout(7, 46, 330);
 }
 
 // 設定面板每一列右邊可以點的選項 { row, id, value, label, x, y, w, h, on }（on 是目前選中的）
@@ -3513,7 +3521,8 @@ function settingsChips() {
     [['edit', 0, '拖曳調整'], ['reset', 0, '恢復預設']],
     [['intro', 0, '重看']],
     [['practice', 0, '練習'], ['guide', 0, '說明']],
-    [['cloud', 0, cloud.user ? '管理' : '綁定']]
+    [['cloud', 0, cloud.user ? '管理' : '綁定']],
+    [['music', true, '開'], ['music', false, '關']]
   ];
   for (let r = 0; r < rows.length; r++) {
     const x0 = panel.x + panel.pad + (r % panel.cols) * panel.colW;
@@ -3523,7 +3532,7 @@ function settingsChips() {
       const it = rows[r][i], w = it[2].length * 12 + 16;
       right -= w;
       chips.push({ row: r, id: it[0], value: it[1], label: it[2], x: right, y: y0 + 8, w: w, h: 22,
-                   on: (it[0] === 'mode' && controls.mode === it[1]) || (it[0] === 'size' && controls.size === it[1]) });
+                   on: (it[0] === 'mode' && controls.mode === it[1]) || (it[0] === 'size' && controls.size === it[1]) || (it[0] === 'music' && music.enabled === it[1]) });
       right -= 6;
     }
   }
@@ -3532,6 +3541,7 @@ function settingsChips() {
 
 // 點了設定面板裡的選項
 function applySetting(c) {
+  if (c.id === 'music') { if (music.enabled !== c.value) toggleMusic(); return; } // 音樂開關
   if (c.id === 'cloud') { // 雲端存檔：打開綁定／管理的畫面
     settingsOpen = false;
     openCloudPanel(false);
@@ -3588,7 +3598,7 @@ function onPress() {
     pvpOpenPanel(); // 線上對戰：跑完了，打開對戰的面板（等對手、看結果）
   } else if (performance.now() - overAt >= RESTART_DELAY * 1000) {
     // 通關或打倒 Boss 後進入下一個（最後一個就再玩一次）；失敗或無盡模式就重來
-    if (state === 'clear' && stageIndex() < stageCount() - 1) selectStage(stageIndex() + 1);
+    if (state === 'clear') { openMapAdvance(); return; } // 通關：打開地圖，小貓跳到下一關
     if (!checkBossTicket()) return;
     startGame();
   }
@@ -3634,6 +3644,7 @@ function onPointerDown(clientX, clientY) {
   if (cutscene) { cutsceneTap(x, y); return true; }   // 開場動畫：點「跳過」結束，點其他地方換下一幕
   if (guide) { guideTap(x, y); return true; }         // 遊戲說明：翻頁、關閉
   if (tutorial && tutorialSkipAt(x, y)) { endTutorial(); return true; } // 練習：跳過
+  if (map.open) { mapTap(x, y); return true; } // 地圖
   if (dailyOpen) { // 每日任務面板：點任何地方都關閉
     dailyOpen = false;
     return true;
@@ -3693,13 +3704,10 @@ function onPointerDown(clientX, clientY) {
     if (newsButtonVisible()) { // 「公告」按鈕
       const nb = newsButtonRect();
       if (x >= nb.x - 4 && x <= nb.x + nb.w + 4 && y >= nb.y - 4 && y <= nb.y + nb.h + 4) { openNews(false); return true; }
-      const rb = rankButtonRect(); // 「排行」按鈕
-      if (x >= rb.x - 4 && x <= rb.x + rb.w + 4 && y >= rb.y - 4 && y <= rb.y + rb.h + 4) { openRankPanel(); return true; }
-      const ab = achButtonRect(); // 「成就」按鈕
-      if (x >= ab.x - 4 && x <= ab.x + ab.w + 4 && y >= ab.y - 4 && y <= ab.y + ab.h + 4) { openAchPanel(); return true; }
-      if (pvpButtonTap(x, y)) return true; // 「對戰」按鈕
+      if (dockTap(x, y)) return true; // 下面一排的按鈕：角色、商店、任務、排行、設定
     }
     const tab = modeTabAt(x, y);
+    if (tab === 'pvp') { pvpOpenPanel(); return true; } // 「線上對戰」分頁：打開對戰面板
     if (tab) {
       setMode(tab);
       return true;
@@ -3708,6 +3716,7 @@ function onPointerDown(clientX, clientY) {
     if (b === 'picker') pickerOpen = true;
     else if (b === 'shop') { shopOpen = true; shopNote = null; }
     else if (b === 'levels') openLevelPanel();
+    else if (b === 'map') openMap();
     else if (b === 'music') toggleMusic();
     else if (b === 'daily') { dailyOpen = true; ensureDaily(); }
     else if (b === 'settings') { settingsOpen = true; settingsNote = null; }
@@ -3760,6 +3769,7 @@ function handleKeyDown(e) {
     if (!e.repeat) toggleMusic();
     return;
   }
+  if (map.open) { e.preventDefault(); mapKey(e); return; } // 地圖：← → 換關、Enter 出發、Esc 關閉
   if (layoutEdit) { // 調整按鈕位置：Enter／Esc／空白鍵完成
     e.preventDefault();
     if (!e.repeat && (e.code === 'Enter' || e.code === 'Escape' || e.code === 'Space')) { layoutEdit = false; saveControls(); }
@@ -3803,9 +3813,9 @@ function handleKeyDown(e) {
     return;
   }
   if (state !== 'running' && !e.repeat) {
-    if (e.code === 'KeyS') { e.preventDefault(); shopOpen = true; shopNote = null; return; }
+    if (e.code === 'KeyS') { e.preventDefault(); openShop('items'); return; }
     if (e.code === 'KeyC') { e.preventDefault(); pickerOpen = true; return; }
-    if (e.code === 'KeyD') { e.preventDefault(); dailyOpen = true; ensureDaily(); return; }
+    if (e.code === 'KeyD') { e.preventDefault(); openTasks('daily'); return; }
     if (e.code === 'KeyN' && !cutscene && !guide && !tutorial) { e.preventDefault(); openNews(false); return; }
     if (e.code === 'KeyR' && !cutscene && !guide && !tutorial) { e.preventDefault(); openRankPanel(); return; }
     if (e.code === 'KeyA' && !cutscene && !guide && !tutorial) { e.preventDefault(); openAchPanel(); return; }
@@ -3814,7 +3824,7 @@ function handleKeyDown(e) {
     if (e.code === 'KeyT') { e.preventDefault(); setMode(mode === 'endless' ? 'level' : mode === 'level' ? 'boss' : 'endless'); return; }
     if (e.code === 'KeyL' && mode !== 'endless') {
       e.preventDefault();
-      openLevelPanel();
+      openMap();
       return;
     }
   }
@@ -5442,12 +5452,12 @@ function abilityText(c) {
 // 計算提示卡片的位置：模式分頁、標題、兩行文字、按鈕列、角色能力。
 // 卡片底部會高於最高的障礙物；太靠上、會蓋到右上角分數時往左挪
 function overlayLayout() {
-  const cardW = Math.min(386, viewW - safeLeft - safeRight - 20), cardH = 152;
+  const cardW = Math.min(386, viewW - safeLeft - safeRight - 20), cardH = mode !== 'endless' ? 152 : 120; // 無盡模式沒有按鈕列
   const cardY = Math.max(safeTop + 6, groundY - 56 - cardH);
   let cardX = (viewW - cardW) / 2;
   if (cardY < safeTop + 36) cardX = Math.max(safeLeft + 8, Math.min(cardX, scorePlateLeft() - 8 - cardW));
-  const ids = mode !== 'endless' ? ['picker', 'levels', 'shop', 'daily', 'music', 'settings'] : ['picker', 'shop', 'daily', 'music', 'settings'];
-  const widths = { picker: PICKER_BUTTON_W, levels: LEVEL_BUTTON_W, shop: SHOP_BUTTON_W, daily: DAILY_BUTTON_W, music: MUSIC_BUTTON_W, settings: SETTINGS_BUTTON_W };
+  const ids = mode !== 'endless' ? ['map'] : []; // 其他按鈕搬到畫面最下面一排
+  const widths = { map: 150, picker: PICKER_BUTTON_W, levels: LEVEL_BUTTON_W, shop: SHOP_BUTTON_W, daily: DAILY_BUTTON_W, music: MUSIC_BUTTON_W, settings: SETTINGS_BUTTON_W };
   let rowW = (ids.length - 1) * 6;
   for (let i = 0; i < ids.length; i++) rowW += widths[ids[i]];
   const buttons = [];
@@ -5464,7 +5474,7 @@ function overlayLayout() {
     line1Y: cardY + 68,
     line2Y: cardY + 84,
     buttonY: cardY + 98,
-    infoY: cardY + 98 + PICKER_BUTTON_H + 11,
+    infoY: cardY + (mode !== 'endless' ? 98 + PICKER_BUTTON_H + 11 : 102),
     buttons: buttons
   };
 }
@@ -5574,7 +5584,7 @@ function drawModeTabs(layout) {
     const x = layout.tabsX + i * MODE_TAB_W, on = mode === MODE_TABS[i][0];
     fillBox(x, layout.tabsY, MODE_TAB_W, MODE_TAB_H, on ? COLOR_INK : '#ffffff');
     strokeBox(x, layout.tabsY, MODE_TAB_W, MODE_TAB_H, 2, COLOR_INK);
-    drawText(MODE_TABS[i][1], x + MODE_TAB_W / 2, layout.tabsY + MODE_TAB_H / 2, 12, on ? COLOR_BG : COLOR_INK, 'center', FONT_UI);
+    drawText(MODE_TABS[i][1], x + MODE_TAB_W / 2, layout.tabsY + MODE_TAB_H / 2, 12, on ? COLOR_BG : MODE_TABS[i][0] === 'pvp' ? '#d93b40' : COLOR_INK, 'center', FONT_UI);
   }
 }
 
@@ -5585,6 +5595,11 @@ function drawCardButtons(layout) {
     const b = layout.buttons[i];
     fillBox(b.x, y, b.w, h, '#ffffff');
     strokeBox(b.x, y, b.w, h, 2, COLOR_INK);
+    if (b.id === 'map') { // 「關卡地圖」「Boss 地圖」
+      drawSprite(MAP_ICON, b.x + 16, mid - 4.5, MAP_ICON_PAL, 1.6);
+      drawText(mode === 'boss' ? 'Boss 地圖' : '關卡地圖', b.x + b.w / 2 + 10, mid, 14, COLOR_INK, 'center', FONT_UI);
+      continue;
+    }
     if (b.id === 'picker') {
       const rows = character.sprites.stand, px = 1.05, tx = b.x + 8 + rows[0].length * px + 4;
       drawSprite(rows, b.x + 8, y + (h - rows.length * px) / 2, stylePalette(character), px);
@@ -5664,7 +5679,7 @@ function drawOverlay() {
       const next = last ? i : i + 1, nextKind = BOSSES[next].ultimate ? '紫色入場券' : '入場券';
       title = B.ultimate ? '終極魔王　擊敗！你是最強的勇者！' : num + '　擊敗！';
       line1 = lastResult && lastResult.got ? '獎勵 ' + lastResult.got : '打倒了！（獎勵之前已領過）';
-      line2 = canTap ? (last ? '點擊再挑戰一次' : '點擊挑戰 ') + bossLabel(next) + '（用 1 張' + nextKind + '）' : '';
+      line2 = canTap ? '點擊打開地圖' + (last ? '' : '，前往' + bossLabel(next) + '（用 1 張' + nextKind + '）') : '';
     }
   } else {
     const i = levelIndex, L = LEVELS[i], num = '第 ' + (i + 1) + ' 關';
@@ -5682,7 +5697,7 @@ function drawOverlay() {
       title = last ? '全部通關！' : num + '　通關！';
       line1 = '通關 ' + (r.clearGot || '✓') + '　　任務 ' + (r.achieved ? '✓ ' + r.missionGot : '✗（' + r.status.text + '）');
       if (!r.clearGot && !r.missionGot && r.achieved) line1 += '　（獎勵之前已領過）';
-      line2 = canTap ? (last ? '點擊再玩一次第 ' + LEVELS.length + ' 關' : '點擊進入第 ' + (i + 2) + ' 關') : '';
+      line2 = canTap ? (last ? '點擊打開地圖' : '點擊打開地圖，前往第 ' + (i + 2) + ' 關') : '';
     }
   }
   if (ticketNote && performance.now() < ticketNote.until) { // 入場券的提示（拿到、用完）暫時蓋過第二行
@@ -5972,7 +5987,8 @@ function drawSettingsPanel() {
     ['按鈕位置', '把跳、蹲按鈕拖到順手的地方'],
     ['開場動畫', '再看一次動物們的故事'],
     ['遊戲教學', '再練習一次動作，或看各種玩法的說明'],
-    ['雲端存檔', cloudSettingText(), cloud.user ? COLOR_HUD_DIM : '#d93b40']
+    ['雲端存檔', cloudSettingText(), cloud.user ? COLOR_HUD_DIM : '#d93b40'],
+    ['音樂與音效', '背景音樂和撿金幣、跳躍的聲音（也可以按 M）']
   ];
   const chips = settingsChips(), noteOn = settingsNote && performance.now() < settingsNote.until;
   for (let r = 0; r < rows.length; r++) {
@@ -6118,14 +6134,13 @@ function draw() {
   drawMaintWarning();
   drawRotateHint();
   drawNewsButton();
-  drawRankButton();
-  drawAchButton();
-  drawPvpButton();
+  drawDock(); // 下面一排的按鈕：角色、商店、任務、排行、設定
   drawPickerPanel();
   drawShopPanel();
   drawLevelPanel();
   drawDailyPanel();
   drawSettingsPanel();
+  drawMap(); // 關卡、Boss 地圖
   drawNews();
   drawTutorial();
   drawGuide();
@@ -6187,6 +6202,8 @@ function frame(now) {
   else update(dt * (pvp.run ? 1 : gameTimeScale)); // 直向時整個遊戲慢一點；線上對戰時兩個人要一樣快
   updateAmbient(dt);
   pvpFrame(dt); // 線上對戰：開跑、送出位置、看對手跑完了沒
+  mapFrame(dt); // 地圖：小貓跳到下一關的動畫
+  eventsPopFrame(); // 打開遊戲時自動跳出活動內容
   updateJuice(dt);
   updateAchToasts(dt);
   updateNearMiss(dt);
@@ -6226,6 +6243,7 @@ function closeAllPanels() {
   settingsOpen = false;
   layoutEdit = false;
   news = null;
+  map.open = false;
   if (rank.open) closeRankPanel();
   if (ach.open) closeAchPanel();
   if (style.open) closeStylePanel();
@@ -7114,7 +7132,7 @@ function guidePages() {
       '在空中按蹲會快速落地，遇到連續的障礙很好用。',
       '手機可以在「設定」換成畫面按鈕或手勢，也能調整按鈕大小、拖曳按鈕位置。'] },
     { title: '六個角色', art: 'characters', lines: CHARACTERS.map(function (c) { return c.name + '　' + abilityText(c); })
-      .concat(['在卡片上按「角色」就能換角色，每個角色都能玩所有模式。']) },
+      .concat(['按畫面下面的「角色」就能換角色，每個角色都能玩所有模式。']) },
     { title: '無盡模式', art: 'endless', lines: [
       '一直往前跑，越跑越快，撞到就結束，挑戰最高分。',
       '背景每隔一段時間會換：晴天、雪山、沙灘、夜晚、戰場、賽博龐克……',
@@ -7134,7 +7152,7 @@ function guidePages() {
     { title: '入場券', art: 'tickets', lines: [
       'Boss 戰每次挑戰都要用 1 張入場券（輸了也會用掉）。',
       '拿法：每關的任務第一次完成給 1 張、每日任務每完成一個給 1 張、無盡模式撿到，或到商店用 ' + TICKET_PRICE + ' 金幣買。',
-      '在卡片上按「任務」可以看今天的每日任務和你有幾張入場券；每日任務每天 0 點換新。'] },
+      '按畫面下面的「任務」可以看今天的每日任務和你有幾張入場券；每日任務每天 0 點換新。'] },
     { title: '終極魔王', art: 'king', lines: [
       '打倒第 ' + ULTIMATE_UNLOCK + ' 個 Boss 之後，就能挑戰最後的深淵大魔王。',
       '挑戰要用紫色入場券：第一次打倒第 10、20、30、40、50 個 Boss 各給 1 張、每天每日任務全部完成給 1 張，商店也能用 ' + PURPLE_PRICE + ' 金幣買。',
@@ -7321,6 +7339,14 @@ function drawGuide() {
 // 「活動」列出現在可以玩的活動（含進度和去玩的按鈕），「更新內容」列出每一版新增和修正了什麼。
 // 出新版本時：在 NEWS_UPDATES 最上面加一筆（GAME_VERSION 自動跟著變），有新活動就在 NEWS_EVENTS 加一筆
 const NEWS_UPDATES = [
+  { ver: '2.2', date: '2026-12-17', title: '關卡地圖與新介面',
+    added: ['關卡模式改用地圖選關：150 關分成 15 章，每一章都有自己的風景（卡片上的「關卡地圖」，或按 L）',
+            'Boss 戰也有地圖：每個 Boss 一座城堡，打倒了會插上旗子，最後是終極魔王的大城堡',
+            '通關後點一下畫面，小貓會沿著路跳到下一關',
+            '畫面最下面一排：角色、商店、任務、排行、設定，手機比較好按',
+            '商店分成「道具、入場券、造型」三頁；任務分成「每日任務、成就」兩頁（成就有獎勵可以領會亮紅點）',
+            '線上對戰搬到模式分頁（無盡、關卡、Boss 旁邊）；音樂開關搬進「設定」（也可以按 M）',
+            '每週排行榜獎勵：每週四維護時結算，本週照距離排前 3 名有禮物箱（第 1 名 1,500 金幣或隨機道具、第 2 名隨機道具或造型、第 3 名入場券 5 張），維護結束後打開遊戲就能領；第一次結算在 12/24（四）'] },
   { ver: '2.1', date: '2026-12-10', title: '線上對戰與 Boss 復活',
     added: ['線上對戰：和世界各地的玩家即時比賽！按畫面左上角的「對戰」（或按 V）',
             '兩種玩法：競速賽（先跑到 1000 公尺的人贏，撞到停 2 秒）、生存賽（比誰跑得最遠，撞到就出局）',
@@ -7402,6 +7428,10 @@ const GAME_VERSION = NEWS_UPDATES[0].ver; // 目前的版本號（最上面那�
 const NEWS_STORAGE_KEY = 'pixelRunnerNews'; // 記住看過哪一版的公告
 
 const NEWS_EVENTS = [
+  { ver: '2.2', go: 'rank', color: '#e5484d', title: '每週排行榜獎勵：前三名拿禮物箱', button: '看排行',
+    text: '每週四維護時結算本週排行榜，照「距離」排前 3 名都有禮物箱！第 1 名：1,500 金幣或隨機道具；第 2 名：隨機道具或造型；第 3 名：入場券 5 張。維護結束後打開遊戲就能領（要綁定 Google、取名字才會上榜）。第一次結算在 12/24（四）。' },
+  { ver: '2.2', go: 'map', color: '#3f9b5a', title: '關卡地圖登場！', button: '看地圖',
+    text: '150 關分成 15 章，從新手村一路跑到終焉戰場；Boss 戰也變成一座一座的城堡。過關後，小貓會自己跳到下一關！' },
   { ver: '2.1', go: 'pvp', color: '#e5484d', title: '線上對戰開打！', button: '去對戰',
     text: '和世界各地的玩家比一場！競速賽看誰先跑到 1000 公尺，生存賽看誰跑得最遠。也可以建立房間，把代碼傳給朋友一起玩。' },
   { ver: '2.1', go: 'boss', color: '#3f9b5a', title: 'Boss 戰可以復活了！', button: '去挑戰',
@@ -7480,18 +7510,52 @@ function newsEvents() {
 function openNews(auto) {
   closeAllPanels();
   news = { tab: NEWS_NOTICES.length ? 'notice' : 'events', scroll: 0, vel: 0, prevSeen: newsSeenVersion(), prevNotice: noticeSeenList(), cache: null, last: 0 };
-  if (auto && !NEWS_NOTICES.some(noticeIsNew)) news.tab = newsEvents().some(function (ev) { return newsIsNew(ev.ver); }) ? 'events' : 'updates';
+  if (auto) {
+    news.auto = performance.now();
+    if (auto !== 'first' && NEWS_NOTICES.some(noticeIsNew)) news.next = true; // 有新的重要通知：先看通知，關掉時換到活動
+    else news.tab = 'events';
+  }
   markNewsSeen();
-  markNoticesSeen();
+  if (auto !== 'first') markNoticesSeen(); // 第一次玩的人先只看活動，重要通知下次打開再跳
 }
 
 function closeNews() {
+  if (news && news.next) { setNewsTab('events'); return; }
+  const n = news;
   news = null;
+  if (!n || !n.auto) return;
+  // 剛打開遊戲時的提示、煙火被公告蓋住了：關掉公告後再給看
+  if (ticketNote && ticketNote.until > n.auto) ticketNote.until = Math.max(ticketNote.until, performance.now() + 5000);
+  if (n.fireworks) celebrate(n.fireworks);
+  if (n.say) eggSay(n.say, 3);
+}
+
+// 打開遊戲時自動跳出活動內容：wait 是還沒跳出來（'first' 第一次玩、'open' 平常），last 是上一幀的時間
+const EVENTS_POP_AWAY = 5; // 離開幾分鐘以上再回來，也算重新打開遊戲
+const eventsPop = { wait: '', last: 0 };
+
+function eventsPopFrame() {
+  const t = Date.now(), away = eventsPop.last ? t - eventsPop.last : 0; // 在背景時畫面會停住：和上一幀隔多久，就是離開了多久
+  eventsPop.last = t;
+  const free = dockVisible() && !share.open && !revive.open && !cheat.view; // 在選單或結束畫面，沒有開著別的東西
+  if (away >= EVENTS_POP_AWAY * 60000 && free) eventsPop.wait = 'open'; // 回來時在選單畫面才跳（玩到一半、開著別的畫面就不跳）
+  if (!eventsPop.wait) return;
+  if (state === 'running' && !tutorial) { eventsPop.wait = ''; return; } // 已經在玩了就不跳
+  if (!free || maintActive()) return; // 還在看動畫、練習、說明，或是維護中：等一下再跳
+  const first = eventsPop.wait === 'first';
+  eventsPop.wait = '';
+  openNews(first ? 'first' : true);
+}
+
+function eventsPopInit(first) {
+  eventsPop.wait = first ? 'first' : 'open';
+  eventsPopFrame();
 }
 
 // 換分頁（回到最上面）
 function setNewsTab(tab) {
   if (!news || news.tab === tab) return;
+  if (tab === 'events') news.next = false; // 活動看到了，再關就真的關掉
   news.tab = tab;
   news.scroll = 0;
   news.vel = 0;
@@ -7577,9 +7641,10 @@ function newsProgress(ev) {
 // 按了活動的按鈕：關掉公告，帶玩家去那個活動（Boss、關卡會選好下一個還沒打過的）
 function newsGo(ev) {
   closeNews();
-  if (ev.go === 'daily') { dailyOpen = true; ensureDaily(); return; }
+  if (ev.go === 'daily') { openTasks('daily'); return; }
   if (ev.go === 'rank') { openRankPanel(); return; }
   if (ev.go === 'pvp') { pvpOpenPanel(); return; }
+  if (ev.go === 'map') { if (mode === 'endless') setMode('level'); openMap(); return; }
   if (ev.go === 'ach') { openAchPanel(); return; }
   if (ev.go === 'style') { openStylePanel(); return; }
   if (ev.go === 'story') { startCutscene(false); return; }
@@ -7785,7 +7850,7 @@ function drawNews() {
     fillBox(c.x + c.w - 4, ty, 4, th, COLOR_HUD_DIM);
   }
   fillBox(L.ok.x, L.ok.y, L.ok.w, L.ok.h, COLOR_INK);
-  drawText('知道了', L.ok.x + L.ok.w / 2, L.ok.y + L.ok.h / 2, 13, COLOR_BG, 'center', FONT_UI);
+  drawText(news.next ? '看活動 ▶' : '知道了', L.ok.x + L.ok.w / 2, L.ok.y + L.ok.h / 2, 13, COLOR_BG, 'center', FONT_UI);
   if (maxScroll > 0 && news.scroll < 4) drawTextFit('往上滑看更多 ▲', L.x + L.w - 14, L.ok.y + L.ok.h / 2, 10.5, (L.w - L.ok.w) / 2 - 22, COLOR_HUD_DIM, 'right', FONT_UI);
 }
 
@@ -9240,7 +9305,7 @@ function drawMaintWarning() {
   const tw = ctx.measureText(text).width / K + 24, h = 22;
   let w = Math.min(L.cardW, tw), x = L.cardX + (L.cardW - w) / 2, y = L.cardY - h - 4;
   if (y < safeTop + 40) {
-    const ab = achButtonRect(), nb = ab.y < safeTop + 20 ? ab : rankButtonRect(), left = nb.x + nb.w + 10, right = scorePlateLeft() - 10;
+    const nb = newsButtonRect(), left = nb.x + nb.w + 10, right = scorePlateLeft() - 10;
     if (L.cardY >= safeTop + 38 && nb.y < safeTop + 20 && right - left >= tw) { // 卡片在最上面那一排的下面，中間有空位
       w = tw;
       x = (left + right - w) / 2;
@@ -12192,6 +12257,536 @@ function drawPvpHud() {
   }
 }
 
+/* ------------------------------ 介面整理與關卡地圖（12/17） ------------------------------ */
+// 介面：
+//   畫面最下面一排五顆按鈕：角色、商店、任務、排行、設定（只在選單畫面）；左上角只留「公告」，活動期間旁邊多一顆活動按鈕。
+//   商店＝道具、入場券、造型三頁（用原本造型的畫面）；任務＝每日任務、成就兩頁（用原本成就的畫面）。
+//   模式分頁多一個「線上對戰」（點了打開對戰面板）；音樂開關搬進設定（M 鍵照舊）。
+// 地圖（卡片上的「地圖」按鈕，或按 L）：
+//   關卡模式 150 關分成 15 章，每章 10 關一張地圖，背景是那一章的風景；Boss 戰每頁 10 座城堡，最後一頁是終極魔王。
+//   點一下關卡：小貓跳過去；再點一下或按「出發」開始。通關後點畫面會打開地圖，小貓沿著路跳到下一關。
+MODE_TABS.push(['pvp', '線上對戰']);
+const MAP_PAGE = 10;                  // 地圖每一頁幾關（幾個 Boss）
+const MAP_HOP = 0.42;                 // 小貓跳一格要幾秒
+const DOCK_ITEMS = [['picker', '角色'], ['shop', '商店'], ['tasks', '任務'], ['rank', '排行'], ['settings', '設定']];
+const GEAR_ICON = ['...kkk...', '.k.kkk.k.', '.kkkkkkk.', 'kkkk.kkkk', 'kkk...kkk', 'kkkk.kkkk', '.kkkkkkk.', '.k.kkk.k.', '...kkk...'];
+const MAP_ICON = ['kkkkkkkkk', 'kwwkyykwk', 'kwrkyykwk', 'kwwkyrkwk', 'kwwkyykwk', 'kkkkkkkkk'];
+const MAP_ICON_PAL = { k: COLOR_INK, w: '#cfe8a9', y: '#cdeaff', r: '#e5484d' };
+const CASTLE = [
+  'k.k......k.k',
+  'kkk......kkk',
+  'kwk.k.k..kwk',
+  'kkkkkkkkkkkk',
+  'kwwwwwwwwwwk',
+  'kwkwwwwwwkwk',
+  'kwwwwwwwwwwk',
+  'kwwwwkkwwwwk',
+  'kwwwkddkwwwk',
+  'kwwwkddkwwwk',
+  'kkkkkkkkkkkk'
+];
+
+const map = { open: false, kind: 'level', page: 0, sel: 0, anim: null, note: null, pulse: 0 };
+
+/* ---- 下面一排的按鈕 ---- */
+function dockVisible() {
+  return state !== 'running' && !pvp.run && !anyPanelOpen() && !cutscene && !guide && !tutorial && !layoutEdit && !news && !maint.locked;
+}
+
+function dockLayout() {
+  const n = DOCK_ITEMS.length, gap = 6, h = 42;
+  const w = Math.min(72, (viewW - safeLeft - safeRight - 20 - gap * (n - 1)) / n);
+  const total = n * w + (n - 1) * gap, x0 = safeLeft + (viewW - safeLeft - safeRight - total) / 2, y = viewH - safeBottom - h - 8;
+  return DOCK_ITEMS.map(function (d, i) { return { id: d[0], label: d[1], x: x0 + i * (w + gap), y: y, w: w, h: h }; });
+}
+
+function drawDock() {
+  if (!dockVisible()) return;
+  dockLayout().forEach(function (b) {
+    fillBox(b.x, b.y, b.w, b.h, '#ffffff');
+    strokeBox(b.x, b.y, b.w, b.h, 2, COLOR_INK);
+    const cx = b.x + b.w / 2, iy = b.y + 13;
+    if (b.id === 'picker') {
+      const rows = character.sprites.stand, px = 0.95;
+      drawSprite(rows, cx - rows[0].length * px / 2, iy - rows.length * px / 2 + 1, stylePalette(character), px);
+    } else if (b.id === 'shop') {
+      drawCoin(cx, iy, 1.1, 1);
+      drawTextFit(String(wallet), b.x + b.w - 4, b.y + 7, 9, b.w / 2 - 6, COLOR_HUD_DIM, 'right', FONT_MONO);
+    } else if (b.id === 'tasks') {
+      drawSprite(TICKET_ICON, cx - 9, iy - 4, TICKET_PALETTE, 1.5);
+    } else if (b.id === 'rank') {
+      drawSprite(RANK_ICON, cx - 8, iy - 7.5, RANK_ICON_PALETTE, 1.5);
+    } else {
+      drawSprite(GEAR_ICON, cx - 7, iy - 7, { k: COLOR_INK }, 1.55);
+    }
+    drawTextFit(b.label, cx, b.y + 32, 12, b.w - 6, COLOR_INK, 'center', FONT_UI);
+    if (b.id === 'tasks' && achUnclaimed()) { // 成就有獎勵可以領：右上角紅點
+      fillBox(b.x + b.w - 8, b.y - 5, 12, 12, '#ffffff');
+      fillBox(b.x + b.w - 6, b.y - 3, 8, 8, '#e5484d');
+    }
+  });
+}
+
+function dockTap(x, y) {
+  if (!dockVisible()) return false;
+  const b = dockLayout().find(function (d) { return x >= d.x - 3 && x <= d.x + d.w + 3 && y >= d.y - 4 && y <= d.y + d.h + 4; });
+  if (!b) return false;
+  if (b.id === 'picker') pickerOpen = true;
+  else if (b.id === 'shop') openShop('items');
+  else if (b.id === 'tasks') openTasks('daily');
+  else if (b.id === 'rank') openRankPanel();
+  else { settingsOpen = true; settingsNote = null; }
+  return true;
+}
+
+// 活動按鈕的位置（例如聖誕活動）：「公告」在左上角就放在它右邊，「公告」移到右邊時放在它下面
+function eventButtonRect() {
+  const nb = newsButtonRect(), w = 64;
+  if (nb.y < safeTop + 20 && nb.x < viewW / 2) return { x: nb.x + nb.w + 8, y: nb.y, w: w, h: nb.h };
+  return { x: nb.x, y: nb.y + nb.h + 8, w: w, h: nb.h };
+}
+
+/* ---- 商店（道具、入場券、造型）和任務（每日任務、成就）：在原本造型、成就的畫面上加分頁 ---- */
+const menuTabs = { shop: 'items', tasks: 'daily' };
+
+function menuSpriteImg(rows, pal, px) {
+  const cv = document.createElement('canvas');
+  cv.width = rows[0].length * px;
+  cv.height = rows.length * px;
+  const g = cv.getContext('2d');
+  for (let y = 0; y < rows.length; y++) for (let x = 0; x < rows[y].length; x++) {
+    const c = pal[rows[y][x]];
+    if (c) { g.fillStyle = c; g.fillRect(x * px, y * px, px, px); }
+  }
+  return cv.toDataURL();
+}
+
+// 在面板的標題下面插一排分頁，和放內容的地方（原本的內容區留著，切到它那一頁時顯示）
+function menuAddTabs(panelId, group, tabs, title) {
+  const box = document.getElementById(panelId);
+  if (!box || box.querySelector('.menu-tabs')) return;
+  box.querySelector('.cloud-head b').textContent = title;
+  const seg = document.createElement('div');
+  seg.className = 'rank-seg menu-tabs';
+  seg.setAttribute('role', 'group');
+  seg.innerHTML = tabs.map(function (t) { return '<button type="button" data-tab="' + t[0] + '">' + t[1] + '</button>'; }).join('');
+  const extra = document.createElement('div');
+  extra.className = 'menu-extra';
+  const head = box.querySelector('.cloud-head');
+  head.parentNode.insertBefore(seg, head.nextSibling);
+  seg.parentNode.insertBefore(extra, seg.nextSibling);
+  seg.addEventListener('click', function (e) {
+    const b = e.target.closest('[data-tab]');
+    if (!b) return;
+    if (group === 'shop') setShopTab(b.getAttribute('data-tab'));
+    else setTasksTab(b.getAttribute('data-tab'));
+  });
+  extra.addEventListener('click', function (e) {
+    const b = e.target.closest('[data-buy]');
+    if (b) shopBuy(+b.getAttribute('data-buy'));
+  });
+}
+
+function menuInit() {
+  const css = document.createElement('style');
+  css.textContent = [
+    '.menu-tabs { margin: 0 0 10px; }',
+    '.menu-tabs button { font-size: 15px; }',
+    '.shop-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 13px; color: #6b6485; }',
+    '.shop-top b { font: 700 16px "Courier New", Menlo, monospace; color: #c98a1c; }',
+    '.shop-list { display: flex; flex-direction: column; gap: 6px; }',
+    '.shop-row { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; gap: 10px; align-items: center; border: 2px solid #3d3552; background: #fff; padding: 6px 8px; }',
+    '.shop-row img { width: 33px; height: 33px; image-rendering: pixelated; }',
+    '.shop-row b { display: block; }',
+    '.shop-row small { display: block; color: #6b6485; font-size: 12px; line-height: 1.4; }',
+    '.shop-row .cloud-btn { width: auto; margin: 0; padding: 6px 12px; font-size: 14px; white-space: nowrap; }',
+    '.shop-row .ready { font-weight: 700; background: #3d3552; color: #fffaf0; padding: 6px 10px; white-space: nowrap; }',
+    '.daily-list { display: flex; flex-direction: column; gap: 6px; }',
+    '.daily-row { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 8px; align-items: start; border: 2px solid #3d3552; background: #fff; padding: 6px 8px; }',
+    '.daily-row i { font-style: normal; font-weight: 700; text-align: center; color: #a79fb8; }',
+    '.daily-row.done i { color: #c98a1c; } .daily-row.purple i { color: #8a3ffc; }',
+    '.daily-row.done b { color: #6b6485; }',
+    '.daily-row small { display: block; color: #6b6485; font-size: 12px; line-height: 1.4; }'
+  ].join('\n');
+  document.head.appendChild(css);
+  menuAddTabs('style-panel', 'shop', [['items', '道具'], ['tickets', '入場券'], ['style', '造型']], '商店');
+  menuAddTabs('ach-panel', 'tasks', [['daily', '每日任務'], ['ach', '成就']], '任務');
+  // 原本直接打開「造型」「成就」的地方（W、A 鍵、公告的活動按鈕）：打開商店的造型頁、任務的成就頁
+  const openStyle0 = openStylePanel, openAch0 = openAchPanel;
+  openStylePanel = function () { openStyle0(); setShopTab('style'); };
+  openAchPanel = function () { openAch0(); setTasksTab('ach'); };
+  menuInit.openStyle0 = openStyle0;
+  menuInit.openAch0 = openAch0;
+}
+
+function openShop(tab) {
+  menuInit.openStyle0();
+  setShopTab(tab || 'items');
+}
+
+function openTasks(tab) {
+  menuInit.openAch0();
+  setTasksTab(tab || 'daily');
+}
+
+function setShopTab(tab) {
+  const box = document.getElementById('style-panel');
+  if (!box) return;
+  menuTabs.shop = tab;
+  box.querySelectorAll('.menu-tabs [data-tab]').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-tab') === tab)); });
+  box.querySelector('.style-body').hidden = tab !== 'style';
+  box.querySelector('.menu-extra').hidden = tab === 'style';
+  if (tab === 'style') styleRender();
+  else shopRender();
+}
+
+function setTasksTab(tab) {
+  const box = document.getElementById('ach-panel');
+  if (!box) return;
+  menuTabs.tasks = tab;
+  box.querySelectorAll('.menu-tabs [data-tab]').forEach(function (b) { b.setAttribute('aria-pressed', String(b.getAttribute('data-tab') === tab)); });
+  box.querySelector('.ach-body').hidden = tab !== 'ach';
+  box.querySelector('.menu-extra').hidden = tab === 'ach';
+  if (tab === 'ach') achRender();
+  else dailyRender();
+}
+
+// 商店的道具、入場券頁
+function shopRender() {
+  const box = document.getElementById('style-panel');
+  if (!box || box.hidden || menuTabs.shop === 'style') return;
+  const tickets0 = menuTabs.shop === 'tickets';
+  const note = shopNote && performance.now() < shopNote.until ? shopNote : null;
+  let h = '<div class="shop-top"><span>' + (tickets0 ? 'Boss 戰要用入場券，買了馬上可以用' : '買好的道具下一局自動使用') + '</span><span>金幣 <b>' + rankNum(wallet) + '</b></span></div>' +
+          (note ? '<p class="cloud-msg" role="status">' + cloudEsc(note.text) + '</p>' : '') + '<div class="shop-list">';
+  ITEMS.forEach(function (it, i) {
+    if (!!it.stack !== tickets0) return;
+    if (!menuTabs.icons) menuTabs.icons = {};
+    if (!menuTabs.icons[it.id]) menuTabs.icons[it.id] = menuSpriteImg(ITEM_ICONS[it.id], ITEM_PALETTE, 3);
+    const have = it.stack ? tickets[it.stack] : 0;
+    const right = !it.stack && owned[it.id] ? '<span class="ready">已備妥</span>'
+      : '<button type="button" class="cloud-btn main" data-buy="' + i + '"' + (wallet >= it.price ? '' : ' disabled') + '>' + rankNum(it.price) + ' 金幣</button>';
+    h += '<div class="shop-row"><img alt="" src="' + menuTabs.icons[it.id] + '"><div><b>' + cloudEsc(it.name) + (it.stack ? '（現在有 ' + have + ' 張）' : '') + '</b>' +
+         '<small>' + cloudEsc(it.desc) + '</small></div>' + right + '</div>';
+  });
+  box.querySelector('.menu-extra').innerHTML = h + '</div>';
+}
+
+function shopBuy(i) {
+  buyItem(i);
+  if (shopNote && /^已購買/.test(shopNote.text)) { playCoinSound(); haptic('success'); }
+  shopRender();
+}
+
+// 任務的每日任務頁（內容和原本的每日任務面板一樣）
+function dailyRender() {
+  const box = document.getElementById('ach-panel');
+  if (!box || box.hidden || menuTabs.tasks === 'ach') return;
+  ensureDaily();
+  const d = tickets.daily, rows = d.missions.map(function (m, i) {
+    const p = Math.min(d.prog[i], m.goal);
+    return { title: dailyText(m), done: d.done[i],
+             sub: d.done[i] ? '已完成，得到入場券 ' + DAILY_REWARD + ' 張' : '進度 ' + p + '/' + m.goal + (m.type === 'slide' ? ' 秒' : '') };
+  });
+  const got = tickets.fromLevels.filter(Boolean).length;
+  rows.push({ title: '關卡任務', done: got === LEVELS.length, sub: '每關的任務第一次完成給 ' + LEVEL_MISSION_TICKETS + ' 張・已拿到 ' + got + '/' + LEVELS.length + ' 關' });
+  const picked = endlessTicketsToday();
+  rows.push({ title: '無盡模式撿入場券', done: picked >= TICKET_DROP_DAILY_MAX,
+              sub: '跑到 ' + TICKET_DROP_MIN_SCORE + ' 分後偶爾出現在紙箱上方・今天已撿 ' + picked + '/' + TICKET_DROP_DAILY_MAX + ' 張' });
+  rows.push({ title: '今天的任務全部完成', done: !!d.purpleGiven, purple: true,
+              sub: d.purpleGiven ? '已得到紫色入場券 ' + DAILY_PURPLE + ' 張' : '今天 ' + DAILY_COUNT + ' 個任務都完成，再給紫色入場券 ' + DAILY_PURPLE + ' 張' });
+  let mile = 0;
+  for (let i = PURPLE_EVERY - 1; i < BOSSES.length; i += PURPLE_EVERY) if (!BOSSES[i].ultimate && progress.bosses[i]) mile++;
+  const mileMax = Math.floor((BOSSES.length - 1) / PURPLE_EVERY);
+  rows.push({ title: '每打倒 ' + PURPLE_EVERY + ' 個 Boss', done: mile >= mileMax, purple: true,
+              sub: '第一次打倒第 10、20、30、40、50 個 Boss 各給紫色入場券 1 張・已拿到 ' + mile + '/' + mileMax });
+  let h = '<div class="shop-top"><span>每完成一個任務得 ' + DAILY_REWARD + ' 張入場券・每天 0 點換新任務</span>' +
+          '<span>入場券 <b>' + tickets.count + '</b>　紫色 <b style="color:#8a3ffc">' + tickets.purple + '</b></span></div><div class="daily-list">';
+  rows.forEach(function (r) {
+    h += '<div class="daily-row' + (r.done ? ' done' : '') + (r.purple ? ' purple' : '') + '"><i>' + (r.done ? '✓' : '○') + '</i><div><b>' + cloudEsc(r.title) + '</b><small>' + cloudEsc(r.sub) + '</small></div></div>';
+  });
+  box.querySelector('.menu-extra').innerHTML = h + '</div>';
+}
+
+/* ---- 地圖 ---- */
+function mapCount(kind) { return kind === 'boss' ? BOSSES.length : LEVELS.length; }
+function mapPages(kind) { return Math.ceil(mapCount(kind) / MAP_PAGE); }
+function mapPageOf(i) { return Math.floor(i / MAP_PAGE); }
+function mapPageRange(page) {
+  const first = page * MAP_PAGE;
+  return [first, Math.min(mapCount(map.kind), first + MAP_PAGE)];
+}
+function mapOpenAt(i) { return map.kind === 'boss' ? isBossUnlocked(i) : isUnlocked(i); }
+
+// 這一頁的背景、標題、進度
+function mapPageInfo(page) {
+  const r = mapPageRange(page);
+  if (map.kind === 'boss') {
+    const ult = BOSSES[r[0]].ultimate, done = progress.bosses.slice(r[0], r[1]).filter(Boolean).length;
+    return { theme: BOSSES[r[0]].theme, title: ult ? '終極魔王' : 'Boss ' + (r[0] + 1) + '～' + r[1], prog: ult ? (done ? '已擊敗' : '') : '打倒 ' + done + '/' + (r[1] - r[0]) };
+  }
+  let stars = 0;
+  for (let i = r[0]; i < r[1]; i++) stars += (progress.cleared[i] ? 1 : 0) + (progress.mission[i] ? 1 : 0);
+  const name = page === 0 ? '新手村' : LEVELS[r[0]].name.replace(/\s*\d+$/, '');
+  return { theme: page === 0 ? 'sunny' : LEVELS[r[0]].theme, title: '第 ' + (page + 1) + ' 章　' + name, prog: '★ ' + stars + '/' + (r[1] - r[0]) * 2 };
+}
+
+function mapArea() {
+  return { top: safeTop + 62, bottom: viewH - safeBottom - 92, left: safeLeft + 28, right: viewW - safeRight - 28 };
+}
+
+// 這一頁每一關在畫面上的位置：寬的畫面左右排成波浪，直的畫面由下往上排成波浪
+function mapNodes(page) {
+  const r = mapPageRange(page), n = r[1] - r[0], A = mapArea(), pts = [];
+  const wide = (A.right - A.left) > (A.bottom - A.top) * 1.2;
+  for (let k = 0; k < n; k++) {
+    if (n === 1) { pts.push({ x: (A.left + A.right) / 2, y: (A.top + A.bottom) / 2 + 10 }); continue; }
+    const f = (k + 0.5) / n, w = Math.sin(k * 1.15 + 0.4);
+    if (wide) pts.push({ x: A.left + f * (A.right - A.left), y: (A.top + A.bottom) / 2 + 12 + w * (A.bottom - A.top) * 0.3 });
+    else pts.push({ x: (A.left + A.right) / 2 + w * (A.right - A.left) * 0.3, y: Math.min(A.bottom - 20, A.bottom - f * (A.bottom - A.top) + 10) }); // 最下面那一關的星星不要被卡片蓋到（iPad 直拿）
+  }
+  return pts;
+}
+
+function openMap() {
+  closeAllPanels();
+  map.open = true;
+  map.kind = mode === 'boss' ? 'boss' : 'level';
+  map.sel = stageIndex();
+  map.page = mapPageOf(map.sel);
+  map.anim = null;
+  map.note = null;
+}
+
+// 通關後：打開地圖，小貓從剛過的那一關跳到下一關（跨章時先跳出畫面、換頁、再跳進來）
+function openMapAdvance() {
+  const from = stageIndex(), next = Math.min(stageCount() - 1, from + 1);
+  if (next !== from) selectStage(next);
+  openMap();
+  map.sel = from;
+  map.page = mapPageOf(from);
+  if (next === from) return;
+  const pa = mapPageOf(from), pb = mapPageOf(next);
+  const steps = [];
+  if (pa === pb) steps.push({ page: pb, a: from, b: next });
+  else {
+    steps.push({ page: pa, a: from, b: 'out' });
+    steps.push({ page: pb, a: 'in', b: next });
+  }
+  map.anim = { steps: steps, i: 0, t: -0.35, to: next };
+}
+
+function mapPoint(page, idx) {
+  const pts = mapNodes(page), r = mapPageRange(page), A = mapArea();
+  if (idx === 'out') { const p = pts[pts.length - 1]; return { x: Math.min(viewW + 30, p.x + 70), y: p.y }; }
+  if (idx === 'in') { const p = pts[0]; return { x: Math.max(-30, p.x - 70), y: p.y }; }
+  return pts[idx - r[0]] || { x: (A.left + A.right) / 2, y: A.bottom };
+}
+
+// 小貓現在畫在哪裡（跳的時候沿著拋物線）
+function mapCatPos() {
+  const a = map.anim;
+  if (a && a.t >= 0 && a.i < a.steps.length) {
+    const s = a.steps[a.i], k = Math.min(1, a.t / MAP_HOP), p0 = mapPoint(s.page, s.a), p1 = mapPoint(s.page, s.b);
+    return { x: p0.x + (p1.x - p0.x) * k, y: p0.y + (p1.y - p0.y) * k, hop: Math.sin(Math.PI * k) * 22, air: true };
+  }
+  const p = mapPoint(map.page, map.sel);
+  return { x: p.x, y: p.y, hop: 0, air: false };
+}
+
+function mapFrame(dt) {
+  if (!map.open) return;
+  map.pulse += dt;
+  const a = map.anim;
+  if (!a) return;
+  a.t += dt;
+  if (a.t < 0) return;
+  const s = a.steps[a.i];
+  map.page = s.page;
+  if (a.t >= MAP_HOP) {
+    if (typeof s.b === 'number') map.sel = s.b;
+    a.i++;
+    a.t = a.i < a.steps.length ? -0.08 : 0;
+    if (a.i >= a.steps.length) { map.anim = null; map.sel = a.to; map.page = mapPageOf(a.to); haptic('light'); }
+  }
+}
+
+// 點一關：小貓跳過去（已經選了就開始）
+function mapSelect(i) {
+  if (map.anim) return;
+  if (!mapOpenAt(i)) {
+    map.note = { text: map.kind === 'boss' ? stageList()[i].lockText : '先通過第 ' + i + ' 關才能挑戰', until: performance.now() + 2000 };
+    return;
+  }
+  if (i === map.sel) { mapStart(); return; }
+  map.anim = { steps: [{ page: map.page, a: map.sel, b: i }], i: 0, t: 0, to: i };
+  map.note = null;
+}
+
+// 從地圖出發
+function mapStart() {
+  if (map.anim || !mapOpenAt(map.sel)) return;
+  selectStage(map.sel);
+  if (!checkBossTicket()) { map.note = { text: ticketNote ? ticketNote.text : '沒有入場券了', until: performance.now() + 3000 }; return; }
+  map.open = false;
+  startGame();
+  if (mode !== 'boss') jump();
+}
+
+function mapGoPage(d) {
+  const p = Math.max(0, Math.min(mapPages(map.kind) - 1, map.page + d));
+  if (p === map.page || map.anim) return;
+  map.page = p;
+  const r = mapPageRange(p);
+  // 換頁時，選中那一頁最後一個能玩的（沒有就第一個）
+  let pick = r[0];
+  for (let i = r[0]; i < r[1]; i++) if (mapOpenAt(i)) pick = i;
+  map.sel = pick;
+  map.note = null;
+}
+
+function mapHeader() {
+  const x = safeLeft + 8, w = viewW - safeLeft - safeRight - 16, y = safeTop + 8, h = 42;
+  return { x: x, y: y, w: w, h: h, prev: { x: x + 4, y: y + 4, w: 34, h: h - 8 }, next: { x: x + w - 82, y: y + 4, w: 34, h: h - 8 }, close: { x: x + w - 42, y: y + 4, w: 38, h: h - 8 } };
+}
+
+function mapCard() {
+  const w = Math.min(470, viewW - safeLeft - safeRight - 16), h = 70, x = safeLeft + (viewW - safeLeft - safeRight - w) / 2, y = viewH - safeBottom - h - 10;
+  return { x: x, y: y, w: w, h: h, go: { x: x + w - 84, y: y + 14, w: 74, h: 42 } };
+}
+
+function inRect(x, y, r, pad) { pad = pad || 0; return x >= r.x - pad && x <= r.x + r.w + pad && y >= r.y - pad && y <= r.y + r.h + pad; }
+
+function mapTap(x, y) {
+  const H = mapHeader(), C = mapCard();
+  if (inRect(x, y, H.close, 4)) { map.open = false; return; }
+  if (inRect(x, y, H.prev, 6)) { mapGoPage(-1); return; }
+  if (inRect(x, y, H.next, 6)) { mapGoPage(1); return; }
+  if (inRect(x, y, C.go, 4)) { mapStart(); return; }
+  const r = mapPageRange(map.page), pts = mapNodes(map.page);
+  for (let k = 0; k < pts.length; k++) {
+    const big = map.kind === 'boss' && BOSSES[r[0] + k].ultimate ? 34 : 22;
+    if (Math.abs(x - pts[k].x) <= big && Math.abs(y - pts[k].y) <= big + 8) { mapSelect(r[0] + k); return; }
+  }
+}
+
+function mapKey(e) {
+  if (e.repeat && e.code !== 'ArrowLeft' && e.code !== 'ArrowRight') return;
+  if (e.code === 'Escape') { map.open = false; return; }
+  if (e.code === 'Enter' || e.code === 'Space') { mapStart(); return; }
+  if (e.code === 'PageUp' || e.code === 'BracketLeft') { mapGoPage(-1); return; }
+  if (e.code === 'PageDown' || e.code === 'BracketRight') { mapGoPage(1); return; }
+  if (e.code === 'ArrowLeft' || e.code === 'ArrowRight' || e.code === 'ArrowUp' || e.code === 'ArrowDown') {
+    if (map.anim) return;
+    const d = e.code === 'ArrowLeft' || e.code === 'ArrowDown' ? -1 : 1, i = map.sel + d;
+    if (i < 0 || i >= mapCount(map.kind)) return;
+    if (mapPageOf(i) !== map.page) { map.page = mapPageOf(i); map.sel = i; return; }
+    mapSelect(i);
+  }
+}
+
+function drawMapNode(i, p, isSel) {
+  const open = mapOpenAt(i), blink = isSel && Math.floor(map.pulse * 3) % 2 === 0;
+  if (map.kind === 'boss') {
+    const B = BOSSES[i], px = B.ultimate ? 4.2 : 2.4, w = CASTLE[0].length * px, h = CASTLE.length * px, x = p.x - w / 2, y = p.y - h / 2;
+    const pal = open ? { k: COLOR_INK, w: B.colors[0], d: B.colors[1] } : { k: COLOR_INK, w: '#cfc8b8', d: '#a79fb8' };
+    if (isSel) fillBox(x - 4, y - 4, w + 8, h + 8, blink ? '#ffffff' : '#ffd23f');
+    drawSprite(CASTLE, x, y, pal, px);
+    if (progress.bosses[i]) { // 打倒了：插旗子
+      fillBox(x + px, y - 12, 2, 12, COLOR_INK);
+      fillBox(x + px + 2, y - 12, 9, 6, '#e5484d');
+    }
+    const lab = B.ultimate ? '終極魔王' : String(i + 1), lw = lab.length * (B.ultimate ? 11 : 7) + 8;
+    withAlpha(0.85, function () { fillBox(p.x - lw / 2, y + h + 2, lw, 13, COLOR_BG); }); // 底板：深色背景上也看得清楚
+    drawText(lab, p.x, y + h + 9, 11, COLOR_INK, 'center', B.ultimate ? FONT_UI : FONT_MONO);
+    return;
+  }
+  const challenge = i % MAP_PAGE === MAP_PAGE - 1, s = challenge ? 30 : 24, x = p.x - s / 2, y = p.y - s / 2;
+  const fill = !open ? '#cfc8b8' : progress.cleared[i] ? '#9ad58f' : '#ffd23f';
+  if (challenge) { // 挑戰關：插一面小旗子
+    fillBox(p.x - 1, y - 14, 2, 14, COLOR_INK);
+    fillBox(p.x + 1, y - 14, 10, 6, '#e5484d');
+  }
+  if (isSel) fillBox(x - 4, y - 4, s + 8, s + 8, blink ? '#ffffff' : '#ffd23f');
+  fillBox(x, y, s, s, fill);
+  strokeBox(x, y, s, s, 2, COLOR_INK);
+  drawText(String(i + 1), p.x, p.y + 0.5, i >= 99 ? 10 : 12, open ? COLOR_INK : COLOR_HUD_DIM, 'center', FONT_MONO);
+  if (open) {
+    withAlpha(0.85, function () { fillBox(p.x - 13, y + s + 2, 26, 12, COLOR_BG); }); // 星星的底板
+    drawText(progress.cleared[i] ? '★' : '☆', p.x - 6, y + s + 8, 10, progress.cleared[i] ? COLOR_COIN_DARK : COLOR_HUD_DIM, 'center', FONT_UI);
+    drawText(progress.mission[i] ? '★' : '☆', p.x + 6, y + s + 8, 10, progress.mission[i] ? COLOR_COIN_DARK : COLOR_HUD_DIM, 'center', FONT_UI);
+  }
+}
+
+function drawMap() {
+  if (!map.open) return;
+  const info = mapPageInfo(map.page), t = THEMES.find(function (x) { return x.id === info.theme; }) || THEMES[0];
+  drawTheme(t, 1);
+  drawWeather(t.weather, 1);
+  withAlpha(0.12, function () { fillBox(0, 0, viewW, viewH, COLOR_INK); });
+  const r = mapPageRange(map.page), pts = mapNodes(map.page);
+  // 路：一格一格的小方塊，兩邊都過關的那一段是亮的
+  for (let k = 0; k + 1 < pts.length; k++) {
+    const a = pts[k], b = pts[k + 1], len = Math.hypot(b.x - a.x, b.y - a.y), n = Math.max(1, Math.floor(len / 9));
+    const lit = map.kind === 'boss' ? progress.bosses[r[0] + k] : progress.cleared[r[0] + k];
+    for (let j = 1; j < n; j++) {
+      const q = j / n;
+      fillBox(a.x + (b.x - a.x) * q - 2, a.y + (b.y - a.y) * q - 2, 4, 4, lit ? '#ffffff' : 'rgba(61,53,82,0.45)');
+    }
+  }
+  for (let k = 0; k < pts.length; k++) drawMapNode(r[0] + k, pts[k], r[0] + k === map.sel && !map.anim);
+  // 小貓
+  const cp = mapCatPos(), catPage = map.anim ? map.anim.steps[Math.min(map.anim.i, map.anim.steps.length - 1)].page : mapPageOf(map.sel);
+  if (catPage === map.page) {
+    const rows = character.sprites[cp.air ? 'jump' : 'stand'], px = 1.4, half = map.kind === 'boss' ? 16 : 14;
+    const x = cp.x - rows[0].length * px / 2, y = cp.y - half - rows.length * px - 2 - cp.hop;
+    drawSprite(rows, x, y, stylePalette(character), px);
+    drawHat(rows, x, y, px);
+  }
+  // 標題列
+  const H = mapHeader(), pages = mapPages(map.kind);
+  withAlpha(0.92, function () { fillBox(H.x, H.y, H.w, H.h, COLOR_BG); });
+  strokeBox(H.x, H.y, H.w, H.h, 2, COLOR_INK);
+  [[H.prev, '◀', map.page > 0], [H.next, '▶', map.page < pages - 1]].forEach(function (b) {
+    fillBox(b[0].x, b[0].y, b[0].w, b[0].h, b[2] ? '#ffffff' : COLOR_BG);
+    strokeBox(b[0].x, b[0].y, b[0].w, b[0].h, 2, b[2] ? COLOR_INK : COLOR_DIM);
+    drawText(b[1], b[0].x + b[0].w / 2, b[0].y + b[0].h / 2, 13, b[2] ? COLOR_INK : COLOR_DIM, 'center', FONT_UI);
+  });
+  drawText('✕', H.close.x + H.close.w / 2, H.close.y + H.close.h / 2, 15, COLOR_INK, 'center', FONT_UI);
+  const midL = H.prev.x + H.prev.w + 8, midR = H.next.x - 8;
+  drawTextFit(info.title, (midL + midR) / 2, H.y + 15, 14, midR - midL, COLOR_INK, 'center', FONT_UI);
+  drawTextFit((map.kind === 'boss' ? 'Boss 地圖' : '關卡地圖') + '・' + (map.page + 1) + '/' + pages + (info.prog ? '・' + info.prog : ''),
+              (midL + midR) / 2, H.y + 31, 10.5, midR - midL, COLOR_HUD_DIM, 'center', FONT_UI);
+  // 下面的資訊卡：選中的那一關（或 Boss）
+  const C = mapCard(), i = map.sel, open = mapOpenAt(i), list = stageList(), item = list[i];
+  withAlpha(0.95, function () { fillBox(C.x, C.y, C.w, C.h, COLOR_BG); });
+  strokeBox(C.x, C.y, C.w, C.h, 2, COLOR_INK);
+  const textW = C.w - (open ? 104 : 24);
+  const label = map.kind === 'boss' ? bossLabel(i) : '第 ' + (i + 1) + ' 關';
+  const stars = map.kind === 'boss' ? (progress.bosses[i] ? '　已擊敗' : '') : '　' + (progress.cleared[i] ? '★' : '☆') + (progress.mission[i] ? '★' : '☆');
+  drawTextFit(label + '　' + item.name + stars, C.x + 12, C.y + 19, 14, textW, COLOR_INK, 'left', FONT_UI);
+  const noteOn = map.note && performance.now() < map.note.until;
+  let sub = noteOn ? map.note.text : open ? item.sub : item.lockText;
+  if (!noteOn && open && map.kind === 'boss') {
+    const B = BOSSES[i], have = B.ultimate ? tickets.purple : tickets.count;
+    sub += '　' + (B.ultimate ? '紫色入場券' : '入場券') + ' ×' + have;
+  }
+  drawTextFit(sub, C.x + 12, C.y + 40, 11, textW, noteOn ? '#d93b40' : COLOR_HUD_DIM, 'left', FONT_UI);
+  if (open && map.kind !== 'boss') {
+    const L = LEVELS[i];
+    drawTextFit('獎勵：通關 ' + rewardLabel(L.reward.clear) + (progress.cleared[i] ? '（已領）' : '') + '・任務 ' + rewardLabel(L.reward.mission) + (progress.mission[i] ? '（已領）' : ''),
+                C.x + 12, C.y + 57, 10, textW, COLOR_HUD_DIM, 'left', FONT_UI);
+  } else if (open) {
+    const B = BOSSES[i];
+    drawTextFit('獎勵：' + rewardLabel(B.reward) + (progress.bosses[i] ? '（已領）' : ''), C.x + 12, C.y + 57, 10, textW, COLOR_HUD_DIM, 'left', FONT_UI);
+  }
+  if (open) {
+    fillBox(C.go.x, C.go.y, C.go.w, C.go.h, map.anim ? '#e2dccd' : '#ffd23f');
+    strokeBox(C.go.x, C.go.y, C.go.w, C.go.h, 2, COLOR_INK);
+    drawText(map.kind === 'boss' ? '挑戰' : '出發', C.go.x + C.go.w / 2, C.go.y + C.go.h / 2, 15, COLOR_INK, 'center', FONT_UI);
+  }
+}
+
 /* ------------------------------ 雲端存檔（綁定 Google 帳號） ------------------------------ */
 // 綁定 Google 帳號後，進度會自動備份到 Firebase 的雲端資料庫，換裝置用同一個 Google 帳號登入就能接著玩。
 // 網頁版用 Firebase 的網頁登入（Google 彈出視窗）；iPhone App 裡 Google 不允許在內嵌網頁登入，
@@ -12479,6 +13074,7 @@ function cloudInit() {
   rankBuildPanel();
   achBuildPanel();
   styleBuildPanel();
+  menuInit(); // 商店、任務加上分頁
   if (cloudMeta().uid) {
     cloud.provider.status().then(function (u) {
       if (u && u.uid === cloudMeta().uid) {
@@ -13008,6 +13604,598 @@ function mergeSaveData(data) {
   return true;
 }
 
+/* ------------------------------ 每週排行榜獎勵（禮物箱） ------------------------------ */
+// 每週四 08:30 維護開始時，那一週的排行榜就結束了（成績只能寫進「現在這一週」，所以名次不會再變）。
+// 維護的 3 小時裡可以先用統計頁的「排行榜檢查」看前幾名有沒有作弊（刪掉那一筆、加進 bans）。
+// 維護結束後，那一週「照距離」排前 PRIZE_TOP 名的玩家打開遊戲（要登入 Google），會跳出禮物箱，打開就拿到：
+//   第 1 名：PRIZE_COINS 金幣，或隨機一種道具（一半一半）
+//   第 2 名：隨機一種道具，或隨機一個還沒有的造型（一半一半）
+//   第 3 名：入場券 PRIZE_TICKETS 張
+// 名次和排行榜上看到的一樣：距離一樣，名次就一樣（同名次的人都有獎）。被封鎖的帳號不能領。
+// 判斷和發獎都在玩家自己的裝置上（和金幣、道具一樣存在存檔裡）；領過的記在 PRIZE_KEY，跟著雲端存檔走，換裝置也不能再領一次。
+// 結算後 PRIZE_WEEKS 週內打開遊戲都可以領（那幾天沒玩也不會錯過）。
+// 雲端只讀 weeks/{那一週}/scores（排行榜本來就公開可讀），不用改 Firestore 的規則。
+// 做法：包住 anyPanelOpen、mergeSaveData、cloudApplyToGame、rankRenderHead、rankRenderList，不改原本的程式。
+const PRIZE_KEY = 'pixelRunnerPrize';  // { got: { 'uid|週': { place, kind, id, n, at } }, seen: { 'uid|週': 名次（0 是沒進前幾名） } }
+const PRIZE_FROM = '2026-12-17';       // 從哪一週開始結算（那一週開始那天，週四的日期）
+const PRIZE_WEEKS = 4;                 // 結算後幾週內可以領
+const PRIZE_TOP = 3;                   // 前幾名有獎
+const PRIZE_COINS = 1500;              // 第 1 名的金幣
+const PRIZE_TICKETS = 5;               // 第 3 名的入場券
+const PRIZE_SPARE_COINS = 500;         // 第 2 名的道具都備妥、造型也全部都有時，改送金幣
+const PRIZE_RUN_ITEMS = ['dash', 'magnet', 'double', 'bubble']; // 「隨機道具」從這幾種抽（還沒備妥的）
+const PRIZE_WHAT = ['', PRIZE_COINS.toLocaleString('en-US') + ' 金幣或隨機道具', '隨機道具或造型', '入場券 ' + PRIZE_TICKETS + ' 張'];
+const PRIZE_BOX_COLORS = [null,
+  { box: '#ffd23f', shade: '#c98a1c', light: '#fff1a8', rib: '#e5484d', ribShade: '#a8323a', name: '金色' },
+  { box: '#dfe3ec', shade: '#9aa1b3', light: '#ffffff', rib: '#3e7bd6', ribShade: '#2a5a9e', name: '銀色' },
+  { box: '#e9a46e', shade: '#a8643a', light: '#ffd2ad', rib: '#3f9b5a', ribShade: '#2f7a46', name: '銅色' }];
+const PRIZE_COIN = [
+  '...kkkk...',
+  '.kkyyyykk.',
+  '.kywyyyyk.',
+  'kywyyyyydk',
+  'kyyyddyydk',
+  'kyyyddyydk',
+  'kyyyyyyydk',
+  '.kyyyyydk.',
+  '.kkddddkk.',
+  '...kkkk...'
+];
+const PRIZE_COIN_PAL = { k: '#3d3552', y: '#ffd23f', d: '#c98a1c', w: '#fff6c8' };
+const PRIZE_INK = '#3d3552';
+
+const prize = { queue: [], uid: '', checking: false, checkKey: '', nextTry: 0, open: false, cur: null, result: null,
+                phase: 'idle', t0: 0, raf: 0, parts: [], snooze: false, built: false };
+
+CLOUD_KEYS.push(PRIZE_KEY);      // 跟著雲端存檔
+CLOUD_WIPE_KEYS.push(PRIZE_KEY); // 登出時從這台裝置清掉
+
+// 現在登入的帳號（沒登入是空字串）
+function prizeUid() {
+  return cloud.user && cloud.user.uid ? cloud.user.uid : '';
+}
+
+// 存檔裡的紀錄（每次都從 localStorage 讀，登出清掉後不會被記憶體裡的舊資料寫回去）
+function prizeData() {
+  try {
+    const d = JSON.parse(localStorage.getItem(PRIZE_KEY) || '{}') || {};
+    return { got: d.got && typeof d.got === 'object' ? d.got : {}, seen: d.seen && typeof d.seen === 'object' ? d.seen : {} };
+  } catch (err) { return { got: {}, seen: {} }; }
+}
+
+// 存回去；只留最近 PRIZE_WEEKS + 4 週的紀錄
+function prizeSave(d) {
+  const oldest = maintDateKey(rankWeekStart(maintNow()) - (PRIZE_WEEKS + 4) * 7 * 86400000);
+  ['got', 'seen'].forEach(function (k) {
+    Object.keys(d[k]).forEach(function (key) { if (key.split('|')[1] < oldest) delete d[k][key]; });
+  });
+  try { localStorage.setItem(PRIZE_KEY, JSON.stringify(d)); } catch (err) { /* 無法儲存就算了 */ }
+}
+
+// 這個帳號被封鎖了嗎（順便讀自己的名字，同一週只讀一次）
+async function prizeBanned() {
+  await rankEnsureMine(false);
+  return !!rank.banned;
+}
+
+// 那一週照距離的前幾名：[{ uid, name, distance, score, place }]（距離一樣名次一樣，和排行榜上看到的一樣）
+async function prizeTop(wk) {
+  const r = await rankRest('POST', 'weeks/' + wk + ':runQuery', { structuredQuery: {
+    from: [{ collectionId: 'scores' }], orderBy: [{ field: { fieldPath: 'distance' }, direction: 'DESCENDING' }], limit: 10 } }, false);
+  if (r.status !== 200) throw cloudErr('http' + r.status);
+  const rows = (Array.isArray(r.json) ? r.json : []).filter(function (x) { return x && x.document; })
+    .map(function (x) { return rankRow(x.document); })
+    .filter(function (row) { return row.distance > 0; });
+  rows.forEach(function (row) { row.place = 1 + rows.filter(function (o) { return o.distance > row.distance; }).length; });
+  return rows.filter(function (row) { return row.place <= PRIZE_TOP; });
+}
+
+// 檢查結算過的那幾週，自己有沒有進前幾名（每個帳號每週只查一次；查過的記在存檔裡）
+async function prizeCheck(uid, nowKey) {
+  prize.checking = true;
+  try {
+    if (await prizeBanned()) { prize.checkKey = uid + '|' + nowKey; prize.queue = []; return; }
+    const start = rankWeekStart(maintNow()), found = [];
+    for (let k = 1; k <= PRIZE_WEEKS; k++) {
+      const ws = start - k * 7 * 86400000, wk = maintDateKey(ws), key = uid + '|' + wk;
+      if (wk < PRIZE_FROM) break;
+      let d = prizeData();
+      if (d.got[key]) continue;
+      let place = d.seen[key], dist = 0;
+      if (typeof place !== 'number') {
+        const top = await prizeTop(wk);
+        if (prizeUid() !== uid) return; // 等的時候換帳號了
+        const me = top.find(function (row) { return row.uid === uid; });
+        place = me ? me.place : 0;
+        dist = me ? me.distance : 0;
+        d = prizeData();
+        d.seen[key] = place;
+        if (dist) d.seen[key + '|m'] = dist;
+        prizeSave(d);
+      } else dist = d.seen[key + '|m'] || 0;
+      if (place > 0 && place <= PRIZE_TOP) found.push({ uid: uid, wk: wk, start: ws, place: place, distance: dist });
+    }
+    found.sort(function (a, b) { return a.start - b.start; });
+    prize.queue = found;
+    prize.checkKey = uid + '|' + nowKey;
+  } catch (err) {
+    prize.nextTry = Date.now() + 60000; // 網路不通：一分鐘後再試
+  } finally {
+    prize.checking = false;
+  }
+}
+
+// 現在可以跳出禮物箱嗎（在選單或結束畫面、沒開別的面板、沒在看動畫或練習）
+function prizeCanShow() {
+  if (prize.open || prize.snooze || !prize.queue.length) return false;
+  if (state !== 'idle' && state !== 'over' && state !== 'clear') return false;
+  if (state !== 'idle' && performance.now() - overAt < 1500) return false;
+  if (anyPanelOpen() || layoutEdit || cutscene || guide || tutorial || maintActive()) return false;
+  if (typeof share !== 'undefined' && share.open) return false;
+  if (typeof revive !== 'undefined' && revive.open) return false;
+  if (typeof map !== 'undefined' && map.open) return false;
+  if (typeof pvp !== 'undefined' && pvp.open) return false;
+  if (typeof sess !== 'undefined' && sess.kicked) return false;
+  return true;
+}
+
+// 每 0.7 秒：登入後查一次；有禮物箱就在適當的時候跳出來
+function prizeSync() {
+  const uid = prizeUid();
+  if (state === 'running') prize.snooze = false; // 按「等一下再開」之後，玩完下一局再跳出來
+  if (!uid) { prize.queue = []; prize.uid = ''; return; }
+  if (prize.uid !== uid) { prize.uid = uid; prize.queue = []; prize.checkKey = ''; prize.nextTry = 0; }
+  const nowKey = rankWeekKey(maintNow());
+  if (!prize.checking && prize.checkKey !== uid + '|' + nowKey && Date.now() >= prize.nextTry && !maintActive()) prizeCheck(uid, nowKey);
+  if (prizeCanShow()) prizeOpen();
+}
+
+/* 抽獎、發獎 */
+function prizeItemPool() {
+  return PRIZE_RUN_ITEMS.filter(function (id) { return ITEMS.some(function (it) { return it.id === id; }) && !owned[id]; });
+}
+function prizeStylePool() {
+  const pool = [];
+  [['hat', STYLE_HATS], ['trail', STYLE_TRAILS], ['color', STYLE_COLORS]].forEach(function (g) {
+    Object.keys(g[1]).forEach(function (id) {
+      const s = g[1][id];
+      if (!s.hidden && !s.limited && !style.owned[id]) pool.push({ group: g[0], id: id });
+    });
+  });
+  return pool;
+}
+function prizePick(a) {
+  return a[Math.floor(Math.random() * a.length)];
+}
+
+// 這個名次抽到什麼：{ kind: 'coins'|'item'|'style'|'tickets', id, group, n }
+function prizeRoll(place) {
+  if (place >= 3) return { kind: 'tickets', n: PRIZE_TICKETS };
+  const items = prizeItemPool(), styles = prizeStylePool();
+  const item = function () { return items.length ? { kind: 'item', id: prizePick(items) } : null; };
+  const look = function () { // 帽子、拖尾、顏色三類先平均抽一類（顏色有 12 種，不然一半以上都會抽到顏色），再抽那一類裡還沒有的
+    if (!styles.length) return null;
+    const groups = styles.map(function (x) { return x.group; }).filter(function (gr, i, a) { return a.indexOf(gr) === i; });
+    const gr = prizePick(groups), s = prizePick(styles.filter(function (x) { return x.group === gr; }));
+    return { kind: 'style', id: s.id, group: s.group };
+  };
+  if (place === 1) return (Math.random() < 0.5 ? item() : null) || { kind: 'coins', n: PRIZE_COINS };
+  return (Math.random() < 0.5 ? item() || look() : look() || item()) || { kind: 'coins', n: PRIZE_SPARE_COINS };
+}
+
+function prizeGive(r) {
+  if (r.kind === 'coins') { wallet += r.n; saveWallet(); }
+  else if (r.kind === 'item') { owned[r.id] = true; saveWallet(); }
+  else if (r.kind === 'style') { style.owned[r.id] = 1; styleSave(); }
+  else if (r.kind === 'tickets') { tickets.count += r.n; saveTickets(); }
+}
+
+// 打開禮物箱：先記下「領過了」再發獎（重新整理也不會再領一次）
+function prizeClaim(it) {
+  if (prizeUid() !== it.uid) return null;
+  const d = prizeData(), key = it.uid + '|' + it.wk;
+  if (d.got[key]) return d.got[key];
+  const r = prizeRoll(it.place);
+  r.place = it.place;
+  r.at = Date.now();
+  d.got[key] = r;
+  prizeSave(d);
+  prizeGive(r);
+  return r;
+}
+
+// 抽到的東西 → { title, note }
+function prizeLabel(r) {
+  if (r.kind === 'coins') return { title: r.n.toLocaleString('en-US') + ' 金幣', note: '已經放進錢包了' };
+  if (r.kind === 'tickets') return { title: '入場券 ' + r.n + ' 張', note: '可以用來挑戰 Boss' };
+  if (r.kind === 'item') {
+    const it = ITEMS.find(function (x) { return x.id === r.id; });
+    return { title: '道具：' + (it ? it.name : '神秘道具'), note: '已經備妥，下一局開始時自動使用' };
+  }
+  const map = r.group === 'hat' ? STYLE_HATS : r.group === 'trail' ? STYLE_TRAILS : STYLE_COLORS;
+  const s = map[r.id] || { name: '造型' };
+  const kind = r.group === 'hat' ? '帽子' : r.group === 'trail' ? '拖尾特效' : '角色顏色';
+  return { title: '造型：' + s.name + '（' + kind + '）', note: '到「商店」→「造型」就能換上' };
+}
+
+/* 面板 */
+function prizeBuild() {
+  prize.built = true;
+  const css = document.createElement('style');
+  css.textContent = [
+    '#prize-panel { position: fixed; inset: 0; z-index: 33; display: flex; align-items: center; justify-content: center; box-sizing: border-box;',
+    '  padding: max(10px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(10px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));',
+    '  background: rgba(29, 22, 40, 0.6); }',
+    '#prize-panel[hidden] { display: none; }',
+    '.pz-card { width: 100%; max-width: 380px; max-height: 100%; overflow-y: auto; -webkit-overflow-scrolling: touch; box-sizing: border-box;',
+    '  padding: 12px 16px 14px; background: #fffaf0; color: #3d3552; border: 3px solid #3d3552; box-shadow: 6px 6px 0 #3d3552; text-align: center;',
+    '  font: 14px/1.5 "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif; }',
+    '.pz-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; }',
+    '.pz-head b { font-size: 19px; }',
+    '.pz-x { width: 34px; height: 34px; border: 2px solid #3d3552; background: #fff; color: #3d3552; font: 700 16px/1 system-ui, sans-serif; cursor: pointer; flex: none; }',
+    '.pz-week { margin: 6px 0 0; font-size: 13px; color: #6b6485; }',
+    '.pz-place { margin: 2px 0 0; font-size: 16px; font-weight: 700; }',
+    '.pz-place em { font-style: normal; color: #c22e33; font-size: 22px; }',
+    '#prize-panel canvas.pz-cv { display: block; position: static; width: 240px; height: 176px; max-width: 100%; margin: 4px auto 0; image-rendering: pixelated; }', // 遊戲的 canvas 規則是 position: fixed
+    '.pz-what { margin: 0 0 10px; min-height: 3em; }',
+    '.pz-what b { display: block; font-size: 18px; }',
+    '.pz-what small { color: #6b6485; font-size: 13px; }',
+    '.pz-btn { display: block; width: 100%; padding: 11px 10px; border: 3px solid #2f7a46; background: #3f9b5a; color: #fff; box-shadow: 3px 3px 0 #2f7a46;',
+    '  font: 700 17px/1.3 "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", system-ui, sans-serif; cursor: pointer; }',
+    '.pz-btn:disabled { opacity: 0.55; cursor: default; box-shadow: none; }',
+    '.pz-btn:active:not(:disabled) { transform: translate(2px, 2px); box-shadow: 1px 1px 0 #2f7a46; }',
+    '.pz-x:focus-visible, .pz-btn:focus-visible { outline: 3px solid #8a3ffc; outline-offset: 2px; }',
+    '.pz-fine { margin: 10px 0 0; font-size: 12px; color: #6b6485; line-height: 1.45; border-top: 1px dashed #a79fb8; padding-top: 6px; text-align: left; }'
+  ].join('\n');
+  document.head.appendChild(css);
+  const box = document.createElement('div');
+  box.id = 'prize-panel';
+  box.hidden = true;
+  box.innerHTML = '<div class="pz-card" role="dialog" aria-modal="true" aria-labelledby="pz-title">' +
+    '<div class="pz-head"><b id="pz-title">每週排行榜獎勵</b><button type="button" class="pz-x" data-pz="close" aria-label="關閉">✕</button></div>' +
+    '<p class="pz-week"></p><p class="pz-place"></p>' +
+    '<canvas class="pz-cv" width="240" height="176" aria-hidden="true"></canvas>' +
+    '<p class="pz-what" aria-live="polite"></p>' +
+    '<button type="button" class="pz-btn" data-pz="go"></button>' +
+    '<p class="pz-fine">每週四維護時結算本週排行榜（照距離），前 ' + PRIZE_TOP + ' 名都有禮物箱：第 1 名 ' + PRIZE_WHAT[1] + '、第 2 名 ' + PRIZE_WHAT[2] + '、第 3 名 ' + PRIZE_WHAT[3] + '。</p></div>';
+  document.body.appendChild(box);
+  box.addEventListener('click', function (e) {
+    const b = e.target.closest('[data-pz]');
+    if (b && !b.disabled) {
+      if (b.getAttribute('data-pz') === 'close') prizeClose();
+      else prizeGo();
+    }
+  });
+  ['mousedown', 'touchstart'].forEach(function (t) { box.addEventListener(t, function (e) { e.stopPropagation(); }, { passive: true }); });
+  // 面板開著時，鍵盤不要控制後面的遊戲（Enter、空白鍵按主按鈕，Esc 關掉）
+  window.addEventListener('keydown', function (e) {
+    if (!prize.open) return;
+    if (e.key === 'Escape') { e.preventDefault(); prizeClose(); }
+    else if ((e.key === 'Enter' || e.key === ' ') && !e.repeat && !(e.target && e.target.closest && e.target.closest('button'))) { e.preventDefault(); prizeGo(); }
+    e.stopImmediatePropagation();
+  }, true);
+}
+
+function prizeOpen() {
+  if (!prize.built) prizeBuild();
+  prize.cur = prize.queue[0];
+  prize.result = null;
+  prize.phase = 'idle';
+  prize.t0 = performance.now();
+  prize.parts = [];
+  prize.open = true;
+  const box = document.getElementById('prize-panel');
+  box.hidden = false;
+  prizeRender();
+  haptic('light');
+  cancelAnimationFrame(prize.raf);
+  prize.raf = requestAnimationFrame(prizeFrame);
+  const b = box.querySelector('.pz-btn');
+  if (b) b.focus({ preventScroll: true });
+}
+
+// 關掉：還沒打開就是「等一下再開」（玩完下一局再跳出來）；打開過就換下一個（沒有了就關）
+function prizeClose() {
+  if (!prize.open || prize.phase === 'shake' || prize.phase === 'pop') return; // 正在打開：等它打開
+  if (prize.phase === 'idle') prize.snooze = true;
+  else prize.queue = prize.queue.filter(function (it) { return it !== prize.cur; });
+  prize.open = false;
+  cancelAnimationFrame(prize.raf);
+  document.getElementById('prize-panel').hidden = true;
+}
+
+// 主按鈕：打開禮物箱 → 收下（還有下一個就換下一個）
+function prizeGo() {
+  if (!prize.open || !prize.cur) return;
+  if (prize.phase === 'idle') {
+    const r = prizeClaim(prize.cur);
+    if (!r) { prizeClose(); return; }
+    prize.result = r;
+    prize.phase = 'shake';
+    prize.t0 = performance.now();
+    haptic('medium');
+    prizeRender();
+  } else if (prize.phase === 'done') {
+    prize.queue = prize.queue.filter(function (it) { return it !== prize.cur; });
+    if (prize.queue.length) prizeOpen();
+    else prizeClose();
+  }
+}
+
+function prizeRender() {
+  const box = document.getElementById('prize-panel'), it = prize.cur;
+  if (!box || !it) return;
+  const end = it.start + 7 * 86400000;
+  box.querySelector('.pz-week').textContent = maintDay(it.start) + ' ～ ' + maintDay(end) + ' 那一週';
+  box.querySelector('.pz-place').innerHTML = (it.distance ? '最遠跑了 ' + rankNum(it.distance) + ' 公尺，' : '') + '排第 <em>' + it.place + '</em> 名！';
+  const what = box.querySelector('.pz-what'), btn = box.querySelector('.pz-btn');
+  if (prize.phase === 'done' && prize.result) {
+    const l = prizeLabel(prize.result);
+    what.innerHTML = '<b>' + cloudEsc(l.title) + '</b><small>' + cloudEsc(l.note) + '</small>';
+    btn.textContent = prize.queue.length > 1 ? '收下，看下一個禮物箱' : '收下';
+    btn.disabled = false;
+  } else if (prize.phase === 'idle') {
+    what.innerHTML = '<b>' + PRIZE_BOX_COLORS[Math.min(it.place, 3)].name + '禮物箱</b><small>第 ' + it.place + ' 名：' + PRIZE_WHAT[Math.min(it.place, 3)] + '</small>';
+    btn.textContent = '打開禮物箱';
+    btn.disabled = false;
+  } else {
+    what.innerHTML = '<b>　</b><small>打開中……</small>';
+    btn.disabled = true;
+  }
+}
+
+/* 禮物箱的動畫（像素風，畫在面板裡的小畫布） */
+function prizeSprite(g, rows, pal, x, y, u) {
+  for (let r = 0; r < rows.length; r++) {
+    for (let c = 0; c < rows[r].length; c++) {
+      const col = pal[rows[r][c]];
+      if (col) { g.fillStyle = col; g.fillRect(Math.round(x + c * u), Math.round(y + r * u), Math.ceil(u), Math.ceil(u)); }
+    }
+  }
+}
+
+function prizeRect(g, x, y, w, h, col) {
+  g.fillStyle = col;
+  g.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+}
+
+// 禮物箱：cx 中間、by 底部；lift 蓋子往上飛多高、tilt 蓋子轉多少、lidAlpha 蓋子的透明度
+function prizeDrawBox(g, cx, by, u, P, lift, tilt, lidAlpha) {
+  const bw = 20 * u, bh = 13 * u, bx = cx - bw / 2, top = by - bh;
+  // 箱子
+  prizeRect(g, bx - u, top, bw + 2 * u, bh + u, PRIZE_INK);
+  prizeRect(g, bx, top, bw, bh - u, P.box);
+  prizeRect(g, bx + bw - 3 * u, top, 3 * u, bh - u, P.shade);
+  prizeRect(g, bx, top, bw, u, P.shade);
+  prizeRect(g, cx - 2 * u, top, 4 * u, bh - u, P.rib);
+  prizeRect(g, cx + u, top, u, bh - u, P.ribShade);
+  if (lidAlpha <= 0) { // 打開了：箱子裡面
+    prizeRect(g, bx, top - u, bw, 2 * u, P.ribShade);
+    return;
+  }
+  // 蓋子＋蝴蝶結
+  g.save();
+  g.globalAlpha = lidAlpha;
+  g.translate(cx, top - 2.5 * u - lift);
+  g.rotate(tilt);
+  const lw = 24 * u, lh = 5 * u;
+  prizeRect(g, -lw / 2 - u, -lh / 2 - u, lw + 2 * u, lh + 2 * u, PRIZE_INK);
+  prizeRect(g, -lw / 2, -lh / 2, lw, lh, P.box);
+  prizeRect(g, -lw / 2, -lh / 2, lw, u, P.light);
+  prizeRect(g, -lw / 2, lh / 2 - u, lw, u, P.shade);
+  prizeRect(g, -2 * u, -lh / 2, 4 * u, lh, P.rib);
+  prizeRect(g, u, -lh / 2, u, lh, P.ribShade);
+  const bt = -lh / 2 - u; // 蝴蝶結的底
+  [-1, 1].forEach(function (s) {
+    const lx = s < 0 ? -7 * u : 2 * u;
+    prizeRect(g, lx - u, bt - 5 * u, 6 * u, 5 * u, PRIZE_INK);
+    prizeRect(g, lx, bt - 4 * u, 4 * u, 3 * u, P.rib);
+    prizeRect(g, s < 0 ? lx : lx + 2 * u, bt - 4 * u, 2 * u, u, '#ffffff');
+  });
+  prizeRect(g, -2 * u, bt - 4 * u, 4 * u, 4 * u, PRIZE_INK);
+  prizeRect(g, -u, bt - 3 * u, 2 * u, 2 * u, P.ribShade);
+  g.restore();
+}
+
+// 閃亮的小十字
+function prizeTwinkle(g, x, y, u, a) {
+  if (a <= 0) return;
+  g.save();
+  g.globalAlpha = Math.min(1, a);
+  prizeRect(g, x - u / 2, y - 2 * u, u, 4 * u, '#ffffff');
+  prizeRect(g, x - 2 * u, y - u / 2, 4 * u, u, '#ffffff');
+  g.restore();
+}
+
+// 抽到的東西的圖（中間在 cx, cy）
+function prizeDrawReward(g, r, cx, cy, u) {
+  if (r.kind === 'coins') {
+    prizeSprite(g, PRIZE_COIN, PRIZE_COIN_PAL, cx - 13 * u, cy - 3 * u, u);
+    prizeSprite(g, PRIZE_COIN, PRIZE_COIN_PAL, cx + 3 * u, cy - 3 * u, u);
+    prizeSprite(g, PRIZE_COIN, PRIZE_COIN_PAL, cx - 5 * u, cy - 7 * u, u);
+  } else if (r.kind === 'tickets') {
+    for (let i = 0; i < 3; i++) prizeSprite(g, ITEM_ICONS.ticket, ITEM_PALETTE, cx - 9 * u + i * 4 * u, cy - 7 * u + i * 2 * u, u * 1.2);
+    g.font = 'bold ' + Math.round(9 * u) + 'px ' + FONT_MONO;
+    g.textAlign = 'left';
+    g.textBaseline = 'middle';
+    g.lineWidth = u;
+    g.strokeStyle = PRIZE_INK;
+    g.strokeText('×' + r.n, cx + 8 * u, cy + 4 * u);
+    g.fillStyle = '#ffffff';
+    g.fillText('×' + r.n, cx + 8 * u, cy + 4 * u);
+  } else if (r.kind === 'item') {
+    prizeSprite(g, ITEM_ICONS[r.id] || ITEM_ICONS.bubble, ITEM_PALETTE, cx - 7 * u, cy - 7 * u, u * 1.4);
+  } else if (r.group === 'hat') {
+    const h = STYLE_HATS[r.id];
+    if (h) prizeSprite(g, h.rows, h.pal, cx - h.rows[0].length * u, cy - h.rows.length * u, u * 2);
+  } else if (r.group === 'trail') {
+    const t = STYLE_TRAILS[r.id], sw = (t && t.swatch) || ['#ffd23f'];
+    for (let i = 0; i < 5; i++) {
+      const pal = { y: sw[i % sw.length], r: sw[i % sw.length] };
+      prizeSprite(g, i % 2 ? STYLE_HEART : STYLE_STAR, pal, cx - 16 * u + i * 6.5 * u, cy - 3 * u + Math.sin(i * 1.3) * 3 * u, u * 1.1);
+    }
+  } else {
+    const col = STYLE_COLORS[r.id], c = col && CHARACTERS.find(function (ch) { return ch.id === col.char; });
+    if (c) {
+      const rows = c.sprites.stand, cu = Math.min(u, 56 / rows.length, 72 / rows[0].length); // 角色比較大：縮到 56×72 以內
+      prizeSprite(g, rows, Object.assign({}, c.palette, col.pal), cx - rows[0].length * cu / 2, cy - rows.length * cu / 2, cu);
+    }
+  }
+}
+
+function prizeFrame(now) {
+  if (!prize.open) return;
+  const cv = document.querySelector('#prize-panel .pz-cv');
+  if (!cv) return;
+  const dpr = Math.min(3, window.devicePixelRatio || 1), W = 240, H = 176;
+  if (cv.width !== Math.round(W * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  const g = cv.getContext('2d');
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+  const it = prize.cur, P = PRIZE_BOX_COLORS[Math.min(it ? it.place : 1, 3)], u = 4, t = (now - prize.t0) / 1000, cx = W / 2, by = H - 14;
+  // 地上的影子
+  g.save();
+  g.globalAlpha = 0.18;
+  prizeRect(g, cx - 12 * u, by + u, 24 * u, 2 * u, PRIZE_INK);
+  g.restore();
+  if (prize.phase === 'idle') {
+    const bob = Math.round(Math.sin(t * 3) * 1.5) * u / 2;
+    prizeDrawBox(g, cx, by + bob, u, P, 0, 0, 1);
+    for (let i = 0; i < 4; i++) {
+      const a = Math.sin(t * 2.4 + i * 1.7);
+      prizeTwinkle(g, cx + [-62, 58, -44, 70][i], by + [-70, -88, -112, -40][i], u / 1.5, a);
+    }
+  } else if (prize.phase === 'shake') {
+    const k = Math.min(1, t / 0.75), dx = Math.sin(t * 55) * u * (0.5 + k * 1.5);
+    g.save();
+    g.translate(dx, 0);
+    prizeDrawBox(g, cx, by, u, P, k * 2 * u, Math.sin(t * 40) * 0.06 * k, 1);
+    g.restore();
+    if (t >= 0.75) {
+      prize.phase = 'pop';
+      prize.t0 = now;
+      for (let i = 0; i < 26; i++) {
+        const a = -Math.PI / 2 + (Math.random() - 0.5) * 2.6, sp = 90 + Math.random() * 150;
+        prize.parts.push({ x: cx, y: by - 14 * u, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, life: 0.7 + Math.random() * 0.5,
+                           col: [P.rib, P.box, '#ffffff', P.light, '#ffd23f'][i % 5], s: u * (i % 3 ? 1 : 1.5) });
+      }
+      haptic('success');
+      if (typeof playClearSound === 'function') playClearSound();
+    }
+  } else {
+    const tp = prize.phase === 'pop' ? t : t + 0.9;
+    // 光芒
+    const k = Math.min(1, tp / 0.5), ry = by - 26 * u - k * 4 * u;
+    g.save();
+    g.globalAlpha = 0.28 * k;
+    g.translate(cx, ry);
+    g.rotate(tp * 0.6);
+    g.fillStyle = '#ffd23f';
+    for (let i = 0; i < 8; i++) {
+      g.rotate(Math.PI / 4);
+      g.beginPath();
+      g.moveTo(0, 0);
+      g.lineTo(-7 * u, -26 * u);
+      g.lineTo(7 * u, -26 * u);
+      g.closePath();
+      g.fill();
+    }
+    g.restore();
+    prizeDrawBox(g, cx, by, u, P, 0, 0, 0);
+    if (prize.phase === 'pop') {
+      const kl = Math.min(1, t / 0.5);
+      prizeDrawBox(g, cx, by, u, P, kl * 40 * u, -kl * 0.9, 1 - kl); // 蓋子飛走（只畫蓋子：先畫一個打開的箱子蓋在下面）
+      prizeDrawBox(g, cx, by, u, P, 0, 0, 0);
+      if (t >= 0.9) {
+        prize.phase = 'done';
+        prize.t0 = now - 900;
+        prizeRender();
+      }
+    }
+    if (prize.result) {
+      const s = 0.6 + 0.4 * Math.min(1, tp / 0.4);
+      g.save();
+      g.translate(cx, ry);
+      g.scale(s, s);
+      prizeDrawReward(g, prize.result, 0, 0, u);
+      g.restore();
+    }
+    prizeTwinkle(g, cx - 54, ry - 30, u / 1.5, Math.sin(tp * 3));
+    prizeTwinkle(g, cx + 58, ry + 6, u / 1.5, Math.sin(tp * 3 + 2));
+  }
+  // 彩色碎片
+  const dt = 1 / 60;
+  prize.parts = prize.parts.filter(function (p) { return (p.life -= dt) > 0; });
+  prize.parts.forEach(function (p) {
+    p.vy += 380 * dt;
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    g.save();
+    g.globalAlpha = Math.min(1, p.life * 2);
+    prizeRect(g, p.x, p.y, p.s, p.s, p.col);
+    g.restore();
+  });
+  prize.raf = requestAnimationFrame(prizeFrame);
+}
+
+/* 包住原本的函式 */
+// 禮物箱開著時，算「有面板開著」（遊戲不接受點擊、不顯示跳蹲按鈕）
+const prizeAnyPanel0 = anyPanelOpen;
+anyPanelOpen = function () {
+  return prize.open || prizeAnyPanel0.apply(this, arguments);
+};
+
+// 雲端存檔合併：領過、查過的兩邊合併（領過就不能再領）
+const prizeMerge0 = mergeSaveData;
+mergeSaveData = function (data) {
+  const mine = prizeData();
+  const r = prizeMerge0.apply(this, arguments);
+  let other = null;
+  try { other = data && typeof data[PRIZE_KEY] === 'string' ? JSON.parse(data[PRIZE_KEY]) : null; } catch (err) { other = null; }
+  if (other && typeof other === 'object') {
+    mine.got = Object.assign({}, other.got || {}, mine.got);
+    mine.seen = Object.assign({}, other.seen || {}, mine.seen);
+    prizeSave(mine);
+  }
+  return r;
+};
+
+// 換存檔（登入、從雲端同步下來）之後重新檢查
+const prizeApply0 = cloudApplyToGame;
+cloudApplyToGame = function () {
+  const r = prizeApply0.apply(this, arguments);
+  prize.checkKey = '';
+  prize.queue = [];
+  return r;
+};
+
+// 排行榜「本週」的說明：多一句結算的獎勵
+const prizeRankHead0 = rankRenderHead;
+rankRenderHead = function () {
+  const r = prizeRankHead0.apply(this, arguments);
+  const box = document.getElementById('rank-panel'), p = box && !box.hidden ? box.querySelector('.rank-sub') : null;
+  if (p && rank.board === 'week') p.textContent += ' 🎁 維護時結算：照距離前 ' + PRIZE_TOP + ' 名有禮物箱！';
+  return r;
+};
+
+// 「本週・照距離」的前幾名旁邊放一個禮物
+const prizeRankList0 = rankRenderList;
+rankRenderList = function () {
+  const r = prizeRankList0.apply(this, arguments);
+  const box = document.getElementById('rank-panel');
+  if (box && !box.hidden && rank.board === 'week' && rank.sort === 'distance') {
+    box.querySelectorAll('.rank-row:not(.pin)').forEach(function (row) {
+      const no = parseInt((row.querySelector('.rank-no') || {}).textContent, 10), name = row.querySelector('.rank-name');
+      if (no >= 1 && no <= PRIZE_TOP && name && !name.querySelector('.pz-gift')) {
+        name.insertAdjacentHTML('beforeend', '<span class="pz-gift" style="margin-left:4px;font-size:13px" title="結算時可以拿禮物箱" aria-label="有禮物箱">🎁</span>');
+      }
+    });
+  }
+  return r;
+};
+
+setInterval(prizeSync, 700);
+
 // 初始化：套用底色、讀回角色、音樂、金幣與關卡進度、挑背景、配置畫布、註冊事件並啟動主迴圈
 function init() {
   document.documentElement.style.background = COLOR_BG;
@@ -13039,13 +14227,18 @@ function init() {
   if (!introSeen()) { // 第一次開啟：先看開場動畫，接著練習和遊戲說明（公告記成已經看過，全部都是新的）
     startCutscene(true);
     markNewsSeen();
-  } else if (newsUnread()) {
-    openNews(true); // 出了新版本：自動跳出公告一次
   }
+  eventsPopInit(!introSeen()); // 每次打開遊戲自動跳出活動內容
   cloudInit(); // 雲端存檔：綁定過就在背景登入、同步
   { const md = eggMonthDay(); if (md >= '01-01' && md <= '01-03') { celebrate(3); eggSay('新年快樂！', 3); } } // 彩蛋：新年放煙火
   achCheck(true); // 成就：補上以前的進度（不跳提示），有獎勵可以領就在卡片上說一聲
-  if (introSeen() && achUnclaimed()) ticketNote = { text: '有 ' + achUnclaimed() + ' 個成就的獎勵可以領：按左上角的「成就」', until: performance.now() + 6000 };
+  if (introSeen() && achUnclaimed()) ticketNote = { text: '有 ' + achUnclaimed() + ' 個成就的獎勵可以領：按下面的「任務」→「成就」', until: performance.now() + 6000 };
+  if (news) { // 活動蓋住的煙火、對話框，等關掉再放
+    news.fireworks = juice.fireworks;
+    news.say = egg.say ? egg.say.text : '';
+    juice.fireworks = 0;
+    egg.say = null;
+  }
   setTimeout(statsPing, 3000); // 匿名統計：今天有玩（等遊戲先跑起來）
   document.addEventListener('visibilitychange', function () { if (!document.hidden) statsPing(); }); // 過了午夜再回來也算新的一天
   requestAnimationFrame(function (now) {
