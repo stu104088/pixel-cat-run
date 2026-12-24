@@ -82,6 +82,9 @@
     PRIZE_FROM           從哪一週開始結算；PRIZE_WEEKS 結算後幾週內可以領；PRIZE_TOP 前幾名有獎
     PRIZE_COINS          第 1 名的金幣（或隨機道具）；第 2 名隨機道具或造型；PRIZE_TICKETS 第 3 名的入場券
     領過的記在存檔（pixelRunnerPrize），跟著雲端存檔走；只讀排行榜，不用改 Firestore 的規則
+  ◆ 聖誕活動（限時 12/24 維護後～1/3；左上角「聖誕」，或按 X）
+    XMAS_START / XMAS_END  活動期間；XMAS_LEVELS 5 關限定關卡、XMAS_BOSS 聖誕 Boss、XMAS_SHOP 限定商城（用聖誕襪換）
+    XMAS_DAILY_CAP        每天從重複通關、場上撿到的最多拿幾隻聖誕襪；XMAS_SOCK_COINS 活動結束後 1 隻換幾金幣
   ◆ 系統維護與重要通知
     MAINT                每週定期維護：weekday 星期幾（0 是星期日）、hour／minute 幾點開始、minutes 維護多久、
                          warnMinutes 提前幾分鐘提醒、tz 時區（台灣 8）。維護中畫面顯示「系統維護中」和倒數，
@@ -1662,6 +1665,7 @@ function startGame() {
   lastResult = null;
   if (mode === 'endless' && !tutorial && !pvp.run) rankStartRun(); // 排行榜：開起跑單（反作弊）；對戰不算
   juice.prevBest = hiScore; // 這一局要超過的紀錄
+  xmasResetRun(); // 聖誕活動：場上的聖誕襪
   nearMiss.chain = 0;
   nearMiss.popups.length = 0;
   egg.sign404 = false;
@@ -1670,21 +1674,23 @@ function startGame() {
   juice.overRecord = false;
   juice.fireworks = 0;
   if (mode === 'level') {
-    speed = LEVELS[levelIndex].speed * stats.speedMul;
-    plan = getPlan(levelIndex);
+    speed = curLevel().speed * stats.speedMul;
+    plan = xmas.run ? xmasPlan(xmas.stage) : getPlan(levelIndex); // 聖誕關卡用自己的配置
     planObs = 0;
     planCoin = 0;
     boss = null;
     setStageTheme();
   } else if (mode === 'boss') {
-    speed = BOSSES[bossIndex].speed * stats.speedMul; // Boss 戰的速度固定不變
+    speed = curBoss().speed * stats.speedMul; // Boss 戰的速度固定不變
     plan = null;
     boss = newBossFight(bossIndex);
     setStageTheme();
     // 每次挑戰用 1 張入場券，終極魔王用紫色的（開始前已經檢查過有沒有）
-    if (BOSSES[bossIndex].ultimate) tickets.purple = Math.max(0, tickets.purple - 1);
-    else tickets.count = Math.max(0, tickets.count - 1);
-    saveTickets();
+    if (!xmas.run) { // 聖誕 Boss 不用入場券
+      if (curBoss().ultimate) tickets.purple = Math.max(0, tickets.purple - 1);
+      else tickets.count = Math.max(0, tickets.count - 1);
+      saveTickets();
+    }
     restartBossBgm(); // 倒數時就開始播 Boss 音樂
   } else {
     speed = START_SPEED * stats.speedMul;
@@ -1709,6 +1715,7 @@ function startGame() {
 // 結束這一局（撞到了）：記下時間（用來計算重來的等待）、更新無盡模式的最高分並存好金幣
 function endGame() {
   state = 'over';
+  if (xmas.run) setTimeout(xmasAfterRun, 1100); // 聖誕活動：打開活動面板（再挑戰）
   overAt = performance.now();
   // 撞到了：畫面震一下、閃一下、角色的顏色碎片噴出來、手機重重震一下
   shakeScreen(7, 0.45);
@@ -1988,8 +1995,8 @@ function seededRandom(seed) {
 
 // 依關卡設定與角色產生整關的配置：每個障礙物、每枚金幣離起點多遠（wx）
 // （速度快的角色同樣時間跑得比較遠，所以障礙物間距會跟著角色的速度調整）
-function buildPlan(index, ch) {
-  const L = LEVELS[index], st = ch.stats, rng = seededRandom(L.seed || (index + 1) * 7919);
+function buildPlan(index, ch, spec) {
+  const L = spec || LEVELS[index], st = ch.stats, rng = seededRandom(L.seed || (index + 1) * 7919);
   const pick = function (a, b) { return a + rng() * (b - a); };
   const v0 = L.speed * st.speedMul, acc = L.accel * st.speedMul, vmax = L.maxSpeed * st.speedMul;
   const result = { obstacles: [], coins: [], boxGroups: 0, boxes: 0, flyers: 0 };
@@ -2087,7 +2094,7 @@ function saveProgress() {
 
 // 把背景換成目前關卡或 Boss 指定的背景（和現在不同時會淡入）
 function setStageTheme() {
-  const id = mode === 'boss' ? BOSSES[bossIndex].theme : LEVELS[levelIndex].theme;
+  const id = mode === 'boss' ? curBoss().theme : curLevel().theme;
   const next = THEMES.find(function (t) { return t.id === id; }) || THEMES[0];
   if (next === theme) return;
   prevTheme = theme;
@@ -2135,6 +2142,7 @@ function stageIndex() {
 
 // Boss 的稱呼：一般的是「Boss 編號」，最後一個是「終極魔王」
 function bossLabel(i) {
+  if (xmas.run && xmas.stage === XMAS_BOSS_STAGE && i === bossIndex) return '聖誕 Boss';
   return BOSSES[i].ultimate ? '終極魔王' : 'Boss ' + (i + 1);
 }
 
@@ -2190,7 +2198,7 @@ function missionText(index) {
 
 // 這一局任務目前的狀態：text 進度文字、done 已達成、failed 已失敗、untilEnd 要撐到終點才算達成
 function missionStatus() {
-  const m = LEVELS[levelIndex].mission, s = runStats;
+  const m = curLevel().mission, s = runStats;
   const count = function (v, unit) {
     return { text: v + '/' + m.goal + (unit || ''), done: v >= m.goal, failed: false, untilEnd: false };
   };
@@ -2250,6 +2258,7 @@ function playClearSound() {
 
 // 抵達終點：結算任務與獎勵（第一次通關、第一次完成任務才給），並記住進度
 function completeLevel() {
+  if (xmas.run) { xmasCompleteLevel(); return; } // 聖誕關卡：給聖誕襪
   const i = levelIndex, L = LEVELS[i], ms = missionStatus();
   const achieved = ms.done || (ms.untilEnd && !ms.failed);
   const result = { achieved: achieved, status: ms, clearGot: '', missionGot: '' };
@@ -2284,7 +2293,7 @@ function updateLevel() {
     const c = plan.coins[planCoin++];
     coins.push({ x: c.wx - distance + playerX, y: c.y, phase: rand(0, 6.28), pulled: false });
   }
-  if (distance >= LEVELS[levelIndex].length) completeLevel();
+  if (distance >= curLevel().length) completeLevel();
 }
 
 /* ------------------------------ Boss 戰的邏輯 ------------------------------ */
@@ -2308,11 +2317,12 @@ function bossAttackText(index) {
 
 // 開始一場新的 Boss 戰（攻擊順序每次都隨機，難度由 Boss 的參數決定）
 function newBossFight(index) {
-  return { hp: BOSSES[index].hp, time: 0, nextSlot: 1.8, nextOrb: 3.2, pending: [], beams: [], orbs: [],
+  const B0 = xmas.run && xmas.stage === XMAS_BOSS_STAGE ? XMAS_BOSS : BOSSES[index]; // 聖誕 Boss
+  return { hp: B0.hp, time: 0, nextSlot: 1.8, nextOrb: 3.2, pending: [], beams: [], orbs: [],
            hurt: 0, defeat: 0, rng: Math.random,
            countdown: BOSS_COUNTDOWN, beeped: -1, go: 0,  // 開打前先倒數，倒數完顯示 GO!
            lastBeamStart: -1e9, launch: 0, launchColor: '#ffffff', // 上一道雷射的發射時間、丟東西時發射口的閃光
-           phase: 0, raged: false, spec: bossSpec(BOSSES[index], 0, false), maxHp: BOSSES[index].hp, // 終極魔王的階段、是否暴怒、目前用的參數
+           phase: 0, raged: false, spec: bossSpec(B0, 0, false), maxHp: B0.hp, // 終極魔王的階段、是否暴怒、目前用的參數
            announce: null, breakT: 0, // 暴怒、變身時的大字，變身停頓還剩幾秒
            lastJump: -1e9, lastDuck: -1e9, // 上一次跳躍的最高點在什麼時候、上一次要蹲到什麼時候
            airtime: 2 * JUMP_VELOCITY * character.stats.jumpMul / GRAVITY }; // 這個角色跳一次在空中多久
@@ -2335,8 +2345,8 @@ function bossOnScreen() {
 
 // Boss 在畫面上的位置（右上方，上下輕輕浮動）
 function bossPos() {
-  const big = (boss ? boss.spec.shape : BOSSES[bossIndex].shape) === 'king'; // 終極魔王比較大，離右邊、上面遠一點
-  return { x: viewW - safeRight - (big ? 92 : 72), y: Math.max(safeTop + (big ? 80 : 72), groundY - 150) + Math.sin(clock * 2) * 6 };
+  const shape = boss ? boss.spec.shape : curBoss().shape, big = shape === 'king'; // 終極魔王比較大，離右邊、上面遠一點
+  return { x: viewW - safeRight - (big ? 92 : 72), y: Math.max(safeTop + (big ? 80 : shape === 'snowman' ? 98 : 72), groundY - 150) + Math.sin(clock * 2) * 6 };
 }
 
 // 排下一次攻擊（或能量球）。用「抵達主角的時間」來排，所以每兩次之間一定有足夠的反應時間
@@ -2473,7 +2483,7 @@ function bossHit() {
 // 被打之後檢查：一般 Boss 剩一半血就暴怒（之後的攻擊更密、更快）；終極魔王血量降到下一個階段就變身：
 // 場上的攻擊全部清掉、停 BOSS_PHASE_BREAK 秒，再換成新階段的配色、蓄力方式、速度與攻擊
 function updateBossPhase() {
-  const B = BOSSES[bossIndex];
+  const B = curBoss();
   if (B.phases) {
     const next = boss.phase + 1;
     if (next >= B.phases.length || boss.hp > B.phases[next].at) return;
@@ -2500,6 +2510,7 @@ function updateBossPhase() {
 
 // 打倒 Boss：第一次打倒才給獎勵，並記住進度
 function completeBoss() {
+  if (xmas.run) { xmasCompleteBoss(); return; } // 聖誕 Boss：給聖誕襪、冰晶王冠
   const i = bossIndex, result = { got: '' };
   if (!progress.bosses[i]) {
     result.got = grantReward(BOSSES[i].reward);
@@ -2824,6 +2835,9 @@ function playNote(type, midi, when, dur, vol, attack, hold, dest) {
 
 // 把 until（秒）之前該出現的音都排進去，一次排一個八分音符
 function scheduleMusicUntil(until) {
+  const jingle = xmasTuneOn(); // 聖誕活動期間，背景音樂統一換成〈Jingle Bells〉
+  if (jingle !== xmas.tune) { xmas.tune = jingle; music.step = 0; } // 活動開始、結束換歌時從頭播
+  if (jingle) { xmasMusicUntil(until); return; }
   const stepDur = 60 / MUSIC_BPM / 2, barDur = stepDur * 8;
   while (music.nextTime < until) {
     const s = music.step % 8, t = music.nextTime;
@@ -2851,8 +2865,8 @@ const bossBgm = { els: {}, failed: {}, lastTry: 0 }; // Boss 戰的音樂檔（�
 
 // 目前選中的 Boss 要播哪一個音樂檔；沒有設定音樂檔時回傳空字串
 function bossBgmFile() {
-  if (!BOSS_BGM_FILES.length) return '';
-  return BOSS_BGM_FILES[(BOSSES[bossIndex].bgm || 0) % BOSS_BGM_FILES.length];
+  if (!BOSS_BGM_FILES.length || xmas.run) return ''; // 聖誕 Boss 用合成的戰鬥配樂
+  return BOSS_BGM_FILES[(curBoss().bgm || 0) % BOSS_BGM_FILES.length];
 }
 
 // 取得目前 Boss 的音樂播放器；沒設定音樂檔或載入失敗就回傳 null（Boss 戰改用合成的音樂）
@@ -3022,6 +3036,7 @@ function playFierceStep(tr, step, w, sd, heat, shift) {
     playNote('square', m + shift, w, sd * len * 0.8, 0.025, 0.008, 0.3, d);
     playNote('sawtooth', m + shift + 0.1, w, sd * len * 0.8, 0.018, 0.008, 0.3, d);
     playNote('sawtooth', m + shift - 0.1, w, sd * len * 0.8, 0.018, 0.008, 0.3, d);
+    if (tr.chime) playNote('sine', m + shift + 12, w, sd * 4, 0.045, 0.004, 0, d); // 聖誕 Boss：旋律上面疊一層鐘聲
     if (heat) playNote('square', m + shift + 12, w, sd * len * 0.6, 0.015, 0.01, 0.3, d);
   }
   const k = tr.kick[s];
@@ -3057,7 +3072,8 @@ function battleSynthActive() {
 
 // 這個 Boss 用哪一首戰鬥配樂：終極魔王用「深淵」，其他六首輪流
 function battleTrackName() {
-  return BOSSES[bossIndex].ultimate ? 'abyss' : BATTLE_ORDER[bossIndex % BATTLE_ORDER.length];
+  if (xmas.run) return 'yeti';
+  return curBoss().ultimate ? 'abyss' : BATTLE_ORDER[bossIndex % BATTLE_ORDER.length];
 }
 
 // 每個影格：排好接下來 0.25 秒的戰鬥配樂；新的一場從頭開始，打完或離開 Boss 戰就淡出
@@ -3072,7 +3088,7 @@ function updateBattleMusic() {
     }
     return;
   }
-  const tr = BATTLE_TRACKS[battleTrackName()], ult = BOSSES[bossIndex].ultimate;
+  const tr = BATTLE_TRACKS[battleTrackName()], ult = curBoss().ultimate;
   const heat = boss.raged || boss.phase > 0, shift = ult ? [0, 1, 3][boss.phase] || 0 : 0;
   const sd = 60 / (tr.bpm * (heat ? 1.08 : 1) * (ult ? 1 + boss.phase * 0.04 : 1)) / 2;
   if (!B.on || B.boss !== boss) { // 新的一場：從頭開始，音量放回來
@@ -3348,8 +3364,8 @@ function playTicketSound() {
 
 // 開始 Boss 戰前檢查入場券（終極魔王要紫色的）；沒有就在卡片上提示、不開始（回傳是否可以開始）
 function checkBossTicket() {
-  if (mode !== 'boss') return true;
-  if (BOSSES[bossIndex].ultimate) {
+  if (mode !== 'boss' || xmas.run) return true;
+  if (curBoss().ultimate) {
     if (tickets.purple > 0) return true;
     ticketNote = { text: '沒有紫色入場券：每打倒 10 個 Boss、每日任務全部完成，或到商店買', until: performance.now() + 3000 };
     return false;
@@ -3421,7 +3437,7 @@ function controlAt(x, y) {
 
 // 有沒有開著任何面板
 function anyPanelOpen() {
-  return map.open || pickerOpen || shopOpen || levelPanelOpen || dailyOpen || settingsOpen || cloud.open || rank.open || ach.open || style.open || pvp.open || !!news;
+  return map.open || pickerOpen || shopOpen || levelPanelOpen || dailyOpen || settingsOpen || cloud.open || rank.open || ach.open || style.open || pvp.open || xmas.open || !!news;
 }
 
 // 畫面上要不要顯示跳、蹲按鈕（操作方式是「按鈕」、而且沒有開著面板時）
@@ -3594,6 +3610,8 @@ function onPress() {
     if (player.onGround && !player.duckHeld) jump();
     else if (!player.onGround && !player.duckHeld && player.airJumpsLeft > 0) airJump();
     else player.jumpBuffer = JUMP_BUFFER;
+  } else if (xmas.run) {
+    xmasOpenPanel(); // 聖誕活動：跑完了，打開活動面板（結果、再挑戰）
   } else if (pvp.run) {
     pvpOpenPanel(); // 線上對戰：跑完了，打開對戰的面板（等對手、看結果）
   } else if (performance.now() - overAt >= RESTART_DELAY * 1000) {
@@ -3698,13 +3716,14 @@ function onPointerDown(clientX, clientY) {
     }
     return true;
   }
-  if (state !== 'running') {
+  if (state !== 'running' && !pvp.run && !xmas.run) { // 線上對戰、聖誕活動跑完時，點畫面只會打開它們的面板
     if (rotateHintTap(x, y)) return true; // 「橫過來玩」的提示：點一下收起來
     if (eggTap(x, y)) return true; // 彩蛋：太陽、月亮、戳主角
     if (newsButtonVisible()) { // 「公告」按鈕
       const nb = newsButtonRect();
       if (x >= nb.x - 4 && x <= nb.x + nb.w + 4 && y >= nb.y - 4 && y <= nb.y + nb.h + 4) { openNews(false); return true; }
       if (dockTap(x, y)) return true; // 下面一排的按鈕：角色、商店、任務、排行、設定
+      if (xmasButtonTap(x, y)) return true; // 「聖誕」按鈕（活動期間）
     }
     const tab = modeTabAt(x, y);
     if (tab === 'pvp') { pvpOpenPanel(); return true; } // 「線上對戰」分頁：打開對戰面板
@@ -3812,7 +3831,7 @@ function handleKeyDown(e) {
     else if (!e.repeat) pickerOpen = false;
     return;
   }
-  if (state !== 'running' && !e.repeat) {
+  if (state !== 'running' && !e.repeat && !pvp.run && !xmas.run) {
     if (e.code === 'KeyS') { e.preventDefault(); openShop('items'); return; }
     if (e.code === 'KeyC') { e.preventDefault(); pickerOpen = true; return; }
     if (e.code === 'KeyD') { e.preventDefault(); openTasks('daily'); return; }
@@ -3821,6 +3840,7 @@ function handleKeyDown(e) {
     if (e.code === 'KeyA' && !cutscene && !guide && !tutorial) { e.preventDefault(); openAchPanel(); return; }
     if (e.code === 'KeyW' && !cutscene && !guide && !tutorial) { e.preventDefault(); openStylePanel(); return; }
     if (e.code === 'KeyV' && !cutscene && !guide && !tutorial) { e.preventDefault(); pvpOpenPanel(); return; }
+    if (e.code === 'KeyX' && xmasActive() && !cutscene && !guide && !tutorial) { e.preventDefault(); xmasOpenPanel(); return; }
     if (e.code === 'KeyT') { e.preventDefault(); setMode(mode === 'endless' ? 'level' : mode === 'level' ? 'boss' : 'endless'); return; }
     if (e.code === 'KeyL' && mode !== 'endless') {
       e.preventDefault();
@@ -4068,7 +4088,7 @@ function update(dt) {
 
   // 速度與分數會乘上角色的倍率；關卡模式用這一關自己的速度設定，Boss 戰速度固定
   const stats = character.stats;
-  const L = mode === 'level' ? LEVELS[levelIndex] : null;
+  const L = mode === 'level' ? curLevel() : null;
   const B = mode === 'boss' ? boss.spec : null; // Boss 戰用這場目前的參數（暴怒、終極魔王的階段會改變）
   const maxSpeed = (L ? L.maxSpeed : B ? B.speed : MAX_SPEED) * stats.speedMul;
   const accel = tutorial ? 0 : (L ? L.accel : B ? 0 : ACCELERATION) * stats.speedMul; // 練習時速度固定
@@ -4133,6 +4153,7 @@ function update(dt) {
 
   updateCoins(dt, dx);
   updateFieldTickets(dt, dx);
+  xmasUpdateField(dt, dx); // 聖誕活動：場上的聖誕襪
   updateShield(dt);
   const hit = findCollision() || (B || (tutorial && boss) ? bossBeamHit() : null);
   if (hit) {
@@ -4746,14 +4767,15 @@ function drawObstacles() {
   for (let i = 0; i < obstacles.length; i++) {
     const o = obstacles[i];
     ctx.globalAlpha = o.broken ? 0.3 : 1;
-    if (o.type === 'box') drawBox(o);
+    if (o.type === 'box') { if (xmas.run) drawGiftBox(o); else drawBox(o); } // 聖誕關卡：禮物盒
+    else if (o.type === 'flyer' && xmas.run) drawSled(o); // 聖誕關卡：會飛的雪橇
     else if (o.type === 'flyer') {
       drawSpriteOutline(PLANE, o.x, groundY - o.alt - o.h, PLANE_PALETTE, PIXEL, HAZARD_HALO_W, HAZARD_HALO);
       drawSprite(PLANE, o.x, groundY - o.alt - o.h, PLANE_PALETTE, PIXEL);
     }
-    else if (o.type === 'rock') drawRock(o);
-    else if (o.type === 'missile') drawMissile(o);
-    else if (o.type === 'crate') drawCrate(o);
+    else if (o.type === 'rock') { if (xmas.run) drawSnowball(o); else drawRock(o); }       // 聖誕 Boss：大雪球
+    else if (o.type === 'missile') { if (xmas.run) drawIcicle(o); else drawMissile(o); }  // 聖誕 Boss：冰柱
+    else if (o.type === 'crate') { if (xmas.run) drawGiftDrop(o); else drawCrate(o); }    // 聖誕 Boss：禮物
   }
   ctx.globalAlpha = 1;
 }
@@ -5266,7 +5288,7 @@ function drawBeams() {
 // Boss 戰遊玩中：地面下方顯示還要打幾下
 function drawBossHud() {
   if (mode !== 'boss' || state !== 'running' || !boss || tutorial) return;
-  const B = BOSSES[bossIndex];
+  const B = curBoss();
   const tag = B.phases ? '・第 ' + (boss.phase + 1) + ' 階段' : boss.raged ? '・暴怒中' : '';
   const text = boss.defeat > 0 ? '打倒' + B.name + '了！' : B.name + tag + '：跳起來接住能量球打它（還要 ' + boss.hp + ' 下）';
   const maxW = Math.min(330, viewW - safeLeft - safeRight - 30);
@@ -5634,7 +5656,7 @@ function drawCardButtons(layout) {
 
 // 畫待機、失敗、通關時的提示卡片：模式分頁、標題、兩行說明、按鈕列、目前角色的能力
 function drawOverlay() {
-  if (state === 'running' || pvp.run) return; // 線上對戰跑完時用對戰的面板，不畫選單卡片
+  if (state === 'running' || pvp.run || xmas.run) return; // 聖誕活動跑完時也用活動面板 // 線上對戰跑完時用對戰的面板，不畫選單卡片
   const layout = overlayLayout();
   const cx = layout.cardX + layout.cardW / 2, textW = layout.cardW - 16;
   ctx.globalAlpha = 0.92;
@@ -5803,7 +5825,7 @@ function drawShopPanel() {
 function drawFinishGate() {
   const race = pvp.run && pvp.mode === 'race'; // 線上對戰的競速賽也有終點
   if (!race && (mode !== 'level' || !plan || state === 'idle')) return;
-  const x = (race ? PVP_RACE_UNITS : LEVELS[levelIndex].length) - distance + playerX + 20; // 門的中心；主角身體中間碰到門就算抵達
+  const x = (race ? PVP_RACE_UNITS : curLevel().length) - distance + playerX + 20; // 門的中心；主角身體中間碰到門就算抵達
   if (x > viewW + 50 || x < -50) return;
   const top = groundY - 96, ink = theme.line || COLOR_INK;
   fillBox(x - 32, top, 5, 96, ink);
@@ -5818,13 +5840,13 @@ function drawFinishGate() {
 // 關卡模式遊玩中：最上方畫進度條（離終點多遠），地面下方畫任務進度
 function drawLevelHud() {
   if (mode !== 'level' || state !== 'running') return;
-  const ratio = Math.min(1, distance / LEVELS[levelIndex].length);
+  const ratio = Math.min(1, distance / curLevel().length);
   const x0 = safeLeft + 10, x1 = viewW - safeRight - 10, y = safeTop + 3;
   ctx.globalAlpha = 0.3;
   fillBox(x0, y, x1 - x0, 4, theme.line || COLOR_INK);
   ctx.globalAlpha = 1;
   fillBox(x0, y, (x1 - x0) * ratio, 4, theme.line || COLOR_INK);
-  const ms = missionStatus(), label = missionText(levelIndex);
+  const ms = missionStatus(), label = xmas.run ? xmasMissionText(curLevel().mission) : missionText(levelIndex);
   const text = ms.done ? '✓ ' + label : ms.failed ? '✗ ' + label + '（' + ms.text + '）' : '任務：' + label + '　' + ms.text;
   const maxW = Math.min(330, viewW - safeLeft - safeRight - 30);
   ctx.font = 'bold ' + Math.round(11 * K) + 'px ' + FONT_UI;
@@ -5910,7 +5932,7 @@ function drawCountdown() {
   }
   const cx = viewW / 2, cy = Math.max(safeTop + 100, groundY * 0.45);
   if (boss.countdown > 0) {
-    const label = bossLabel(bossIndex) + '　' + BOSSES[bossIndex].name;
+    const label = bossLabel(bossIndex) + '　' + curBoss().name;
     ctx.font = 'bold ' + Math.round(13 * K) + 'px ' + FONT_UI;
     const w = ctx.measureText(label).width / K;
     withAlpha(0.88, function () { fillBox(cx - w / 2 - 10, cy - 70 - 12, w + 20, 24, COLOR_BG); });
@@ -6098,6 +6120,7 @@ function draw() {
   drawFinishGate();
   drawCoins();
   drawFieldTickets();
+  drawXmasField(); // 聖誕活動：場上的聖誕襪
   drawBossOrbs();
   drawBoss();
   drawDashLines();
@@ -6118,6 +6141,7 @@ function draw() {
   drawJuiceOverlay();
   drawHud();
   drawRunHud();
+  drawXmasHud(); // 聖誕活動：聖誕襪的數量
   drawLevelHud();
   drawBossHud();
   drawCountdown();
@@ -6135,6 +6159,7 @@ function draw() {
   drawRotateHint();
   drawNewsButton();
   drawDock(); // 下面一排的按鈕：角色、商店、任務、排行、設定
+  drawXmasButton();
   drawPickerPanel();
   drawShopPanel();
   drawLevelPanel();
@@ -6202,6 +6227,7 @@ function frame(now) {
   else update(dt * (pvp.run ? 1 : gameTimeScale)); // 直向時整個遊戲慢一點；線上對戰時兩個人要一樣快
   updateAmbient(dt);
   pvpFrame(dt); // 線上對戰：開跑、送出位置、看對手跑完了沒
+  xmasFrame(dt); // 聖誕活動：活動結束時把聖誕襪換成金幣
   mapFrame(dt); // 地圖：小貓跳到下一關的動畫
   eventsPopFrame(); // 打開遊戲時自動跳出活動內容
   updateJuice(dt);
@@ -6248,6 +6274,7 @@ function closeAllPanels() {
   if (ach.open) closeAchPanel();
   if (style.open) closeStylePanel();
   if (pvp.open) pvpHidePanel(); // 只是藏起來（不會離開對戰）
+  if (xmas.open) xmasHidePanel();
 }
 
 // 開始播開場動畫；firstRun 為 true 時，播完接著練習和遊戲說明
@@ -7339,6 +7366,14 @@ function drawGuide() {
 // 「活動」列出現在可以玩的活動（含進度和去玩的按鈕），「更新內容」列出每一版新增和修正了什麼。
 // 出新版本時：在 NEWS_UPDATES 最上面加一筆（GAME_VERSION 自動跟著變），有新活動就在 NEWS_EVENTS 加一筆
 const NEWS_UPDATES = [
+  { ver: '2.3', date: '2026-12-24', title: '聖誕活動',
+    added: ['聖誕活動「雪夜禮物大作戰」（12/24～1/3 限定）：按畫面左上角紅色的「聖誕」（或按 X）',
+            '5 關聖誕限定關卡：雪夜背景、禮物盒、會飛的雪橇，場上還藏著聖誕襪',
+            '聖誕 Boss「暴走雪人王」：5 關都通過就能挑戰，不用入場券；第一次打倒得到限定帽子「冰晶王冠」',
+            '活動期間背景音樂都換成〈Jingle Bells〉；雪人王有自己的戰鬥配樂',
+            '限定商城：用聖誕襪換限定的帽子、角色顏色和拖尾特效，買了永久擁有',
+            '5 關的任務全部完成，得到限定拖尾「金色鈴鐺」',
+            '活動期間跑無盡模式，偶爾也會出現聖誕襪；活動結束後，沒用完的聖誕襪會自動換成金幣（1 隻 5 金幣）'] },
   { ver: '2.2', date: '2026-12-17', title: '關卡地圖與新介面',
     added: ['關卡模式改用地圖選關：150 關分成 15 章，每一章都有自己的風景（卡片上的「關卡地圖」，或按 L）',
             'Boss 戰也有地圖：每個 Boss 一座城堡，打倒了會插上旗子，最後是終極魔王的大城堡',
@@ -7428,6 +7463,8 @@ const GAME_VERSION = NEWS_UPDATES[0].ver; // 目前的版本號（最上面那�
 const NEWS_STORAGE_KEY = 'pixelRunnerNews'; // 記住看過哪一版的公告
 
 const NEWS_EVENTS = [
+  { ver: '2.3', go: 'xmas', color: '#c0392b', title: '聖誕活動：雪夜禮物大作戰', button: '去參加', start: '2026-12-24', end: '2027-01-03',
+    text: '5 關聖誕限定關卡和聖誕 Boss「暴走雪人王」登場！撿聖誕襪到限定商城換帽子、角色顏色和拖尾，打倒 Boss 還能拿到限定的「冰晶王冠」。1/3 結束，別錯過！' },
   { ver: '2.2', go: 'rank', color: '#e5484d', title: '每週排行榜獎勵：前三名拿禮物箱', button: '看排行',
     text: '每週四維護時結算本週排行榜，照「距離」排前 3 名都有禮物箱！第 1 名：1,500 金幣或隨機道具；第 2 名：隨機道具或造型；第 3 名：入場券 5 張。維護結束後打開遊戲就能領（要綁定 Google、取名字才會上榜）。第一次結算在 12/24（四）。' },
   { ver: '2.2', go: 'map', color: '#3f9b5a', title: '關卡地圖登場！', button: '看地圖',
@@ -7563,7 +7600,7 @@ function setNewsTab(tab) {
 
 // 「公告」按鈕要不要顯示：不在遊玩中、沒有開著動畫、練習、說明、調整按鈕時
 function newsButtonVisible() {
-  return state !== 'running' && !pvp.run && !cutscene && !tutorial && !guide && !layoutEdit && !news;
+  return state !== 'running' && !pvp.run && !xmas.run && !cutscene && !tutorial && !guide && !layoutEdit && !news;
 }
 
 // 「公告」按鈕的位置：左上角；卡片擋到時（手機橫向，卡片在最上面）改放在右上角分數的下面
@@ -7644,6 +7681,7 @@ function newsGo(ev) {
   if (ev.go === 'daily') { openTasks('daily'); return; }
   if (ev.go === 'rank') { openRankPanel(); return; }
   if (ev.go === 'pvp') { pvpOpenPanel(); return; }
+  if (ev.go === 'xmas') { xmasOpenPanel(); return; }
   if (ev.go === 'map') { if (mode === 'endless') setMode('level'); openMap(); return; }
   if (ev.go === 'ach') { openAchPanel(); return; }
   if (ev.go === 'style') { openStylePanel(); return; }
@@ -10624,7 +10662,7 @@ function drawNearMiss() {
 let rotateHintHidden = false;
 
 function rotateHintVisible() {
-  return portraitView && !rotateHintHidden && state !== 'running' && !pvp.run && !maint.locked && !anyPanelOpen() && !cutscene && !guide && !tutorial &&
+  return portraitView && !rotateHintHidden && state !== 'running' && !pvp.run && !xmas.run && !maint.locked && !anyPanelOpen() && !cutscene && !guide && !tutorial &&
          ('ontouchstart' in window || navigator.maxTouchPoints > 0);
 }
 
@@ -10764,6 +10802,8 @@ function updateTrail(dt) {
     });
   } else if (style.trail === 'fire') {
     burst(x, midY + 4, 2, { speed: 40, angle: Math.PI, spread: 1, life: 0.4, size: 4, gravity: -160, drag: 2, colors: t.swatch, world: true });
+  } else if (t.make) { // 限定的拖尾：自己決定噴什麼
+    t.make(x, midY);
   } else if (style.trail === 'bubbles') {
     burst(x, midY, 1, { speed: 25, angle: -Math.PI / 2, spread: 1.5, life: 0.7, size: 4, gravity: -60, colors: t.swatch, world: true });
   } else {
@@ -10872,14 +10912,14 @@ function styleRender() {
           }).join('') + '</div>' +
           (style.msg ? '<p class="cloud-msg" role="status">' + cloudEsc(style.msg) + '</p>' : '') + '<div class="style-grid">';
   if (style.tab === 'hat') {
-    Object.keys(STYLE_HATS).filter(function (id) { return !STYLE_HATS[id].hidden; }).forEach(function (id) { h += styleCard(id, 'hat', STYLE_HATS[id], '<img alt="" src="' + styleImage(c, cur, id, 3) + '">'); });
+    Object.keys(STYLE_HATS).filter(function (id) { return !STYLE_HATS[id].hidden && (!STYLE_HATS[id].limited || style.owned[id]); }).forEach(function (id) { h += styleCard(id, 'hat', STYLE_HATS[id], '<img alt="" src="' + styleImage(c, cur, id, 3) + '">'); });
   } else if (style.tab === 'color') {
     h += styleCard('', 'color', { name: '原本的顏色', price: 0 }, '<img alt="" src="' + styleImage(c, '', '', 3) + '">');
-    Object.keys(STYLE_COLORS).filter(function (id) { return STYLE_COLORS[id].char === c.id; }).forEach(function (id) {
+    Object.keys(STYLE_COLORS).filter(function (id) { return STYLE_COLORS[id].char === c.id && (!STYLE_COLORS[id].limited || style.owned[id]); }).forEach(function (id) {
       h += styleCard(id, 'color', STYLE_COLORS[id], '<img alt="" src="' + styleImage(c, id, '', 3) + '">');
     });
   } else {
-    Object.keys(STYLE_TRAILS).forEach(function (id) {
+    Object.keys(STYLE_TRAILS).filter(function (id) { return !STYLE_TRAILS[id].limited || style.owned[id]; }).forEach(function (id) {
       const t = STYLE_TRAILS[id];
       h += styleCard(id, 'trail', t, '<div class="style-swatch" aria-hidden="true">' + t.swatch.map(function (s) { return '<i style="background:' + s + '"></i>'; }).join('') + '</div>');
     });
@@ -12290,7 +12330,7 @@ const map = { open: false, kind: 'level', page: 0, sel: 0, anim: null, note: nul
 
 /* ---- 下面一排的按鈕 ---- */
 function dockVisible() {
-  return state !== 'running' && !pvp.run && !anyPanelOpen() && !cutscene && !guide && !tutorial && !layoutEdit && !news && !maint.locked;
+  return state !== 'running' && !pvp.run && !xmas.run && !anyPanelOpen() && !cutscene && !guide && !tutorial && !layoutEdit && !news && !maint.locked;
 }
 
 function dockLayout() {
@@ -12342,7 +12382,8 @@ function dockTap(x, y) {
 // 活動按鈕的位置（例如聖誕活動）：「公告」在左上角就放在它右邊，「公告」移到右邊時放在它下面
 function eventButtonRect() {
   const nb = newsButtonRect(), w = 64;
-  if (nb.y < safeTop + 20 && nb.x < viewW / 2) return { x: nb.x + nb.w + 8, y: nb.y, w: w, h: nb.h };
+  const L = overlayLayout(), over = nb.x + nb.w + 8 + w > L.cardX - 4 && nb.y + nb.h > L.cardY; // 會蓋到選單卡片
+  if (nb.y < safeTop + 20 && nb.x < viewW / 2 && !over) return { x: nb.x + nb.w + 8, y: nb.y, w: w, h: nb.h };
   return { x: nb.x, y: nb.y + nb.h + 8, w: w, h: nb.h };
 }
 
@@ -12787,6 +12828,830 @@ function drawMap() {
   }
 }
 
+/* ------------------------------ 聖誕活動（限時：12/24 維護後 ～ 1/3） ------------------------------ */
+// 活動期間，畫面左上角有紅色的「聖誕」按鈕（或按 X），打開活動面板：
+//   關卡：5 關聖誕限定關卡（雪夜背景、禮物盒、會飛的雪橇，場上藏著聖誕襪）＋聖誕 Boss「暴走雪人王」
+//         （5 關都通過才開放，不用入場券）。玩法借用關卡模式和 Boss 戰，原本 150 關和 50 個 Boss 的進度都不受影響
+//   限定商城：用「聖誕襪」換限定服裝（帽子、角色顏色、拖尾），買了永久擁有，之後在「造型」裡也能換
+// 聖誕襪：第一次通關、第一次完成任務、第一次打倒 Boss 給比較多；重複通關、場上撿到、活動期間無盡模式偶爾出現的，
+//   每天最多 XMAS_DAILY_CAP 隻（台灣時間換日）
+// 限定獎勵（買不到）：打倒聖誕 Boss 得「冰晶王冠」；5 關的任務全部完成得「金色鈴鐺」拖尾
+// 活動結束後：限定關卡和商城關閉，買到的服裝永久保留；沒用完的聖誕襪自動換成金幣（1 隻 XMAS_SOCK_COINS 枚）
+// 進度存在 XMAS_STORAGE_KEY，綁定帳號時會備份到雲端
+const XMAS_START = Date.UTC(2026, 11, 24, 3, 30); // 2026/12/24（四）11:30 台灣時間：當天的維護結束
+const XMAS_END = Date.UTC(2027, 0, 3, 16, 0);     // 2027/1/4 00:00 台灣時間（1/3 一整天都還能玩）
+const XMAS_STORAGE_KEY = 'pixelRunnerXmas';       // { socks, cleared[], mission[], boss, bossWins, day, dayGot, converted, bells }
+const XMAS_DAILY_CAP = 30;        // 每天從「重複通關、再打倒 Boss、場上撿到」最多拿幾隻聖誕襪（第一次的獎勵不算在內）
+const XMAS_REPLAY = 2;            // 再通關一次給幾隻
+const XMAS_BOSS_FIRST = 40;       // 第一次打倒聖誕 Boss 給幾隻
+const XMAS_BOSS_REPLAY = 5;       // 再打倒一次給幾隻
+const XMAS_SOCK_COINS = 5;        // 活動結束後，沒用完的聖誕襪 1 隻換幾枚金幣
+const XMAS_ENDLESS_GAP = [28, 45]; // 活動期間，無盡模式大約每隔幾秒出現一隻聖誕襪
+const XMAS_BOSS_STAGE = 5;        // 第幾個（從 0 算）是 Boss
+const XMAS_THEME = { id: 'xmas', name: '聖誕夜', sky: '#1d2a4a', ground: '#eef4fb', pebble: '#b7c8de', weather: 'snow', line: '#3d3552', outline: '#dcd9ff', eventOnly: true };
+
+// 5 關限定關卡（欄位和 LEVELS 一樣；任務只用這幾種：coins、airCoins、duckFlyers、streak、noHit；reward 是聖誕襪）
+const XMAS_LEVELS = [
+  { name: '雪夜出發', theme: 'xmas', seed: 122401, length: 6000, speed: 250, accel: 2, maxSpeed: 320, flyers: 0, maxGroup: 1, gap: [1.3, 2.0], coins: [0.6, 0.6, 0],
+    mission: { type: 'coins', goal: 15 }, reward: { clear: 10, mission: 10 } },
+  { name: '禮物山', theme: 'xmas', seed: 122402, length: 7000, speed: 275, accel: 3, maxSpeed: 350, flyers: 0.1, maxGroup: 2, gap: [1.1, 1.8], coins: [0.75, 0.3, 0.4],
+    mission: { type: 'airCoins', goal: 12 }, reward: { clear: 12, mission: 10 } },
+  { name: '雪橇低飛', theme: 'xmas', seed: 122403, length: 7500, speed: 290, accel: 3, maxSpeed: 380, flyers: 0.5, maxGroup: 2, gap: [1.1, 1.8], coins: [0.3, 0.3, 0.8],
+    mission: { type: 'duckFlyers', goal: 4 }, reward: { clear: 14, mission: 10 } },
+  { name: '平安夜', theme: 'xmas', seed: 122404, length: 8500, speed: 310, accel: 4, maxSpeed: 420, flyers: 0.25, maxGroup: 3, gap: [1.0, 1.7], coins: [0.6, 0.6, 0.5],
+    mission: { type: 'streak', goal: 15 }, reward: { clear: 16, mission: 10 } },
+  { name: '聖誕快遞', theme: 'xmas', seed: 122405, length: 10000, speed: 340, accel: 4, maxSpeed: 480, flyers: 0.3, maxGroup: 3, gap: [1.0, 1.6], coins: [0.3, 0.3, 0.3],
+    mission: { type: 'noHit' }, reward: { clear: 18, mission: 10 } }
+];
+
+// 聖誕 Boss（欄位和 BOSSES 一樣；比第 1 個 Boss 稍微簡單一點，讓大家都有機會拿到限定獎勵）
+const XMAS_BOSS = { name: '暴走雪人王', theme: 'xmas', shape: 'snowman', colors: ['#f7fbff', '#8fa8c8', '#e5484d'], hp: 14, speed: 520, proj: 310,
+  gap: [0.74, 0.94], warn: 0.5, orbEvery: 2.9, orbPad: 0.9, combo: 0.55, rage: 0.06, charge: ['gather', 0],
+  attacks: { rock: 1.4, missile: 2.4, drop: 1.4, beamLow: 0.9, beamHigh: 0.9, double: 2.2, triple: 1.6 } };
+
+// 像素圖
+const XMAS_SOCK = ['.wwww..', '.wwww..', '.rrrr..', '.rgrr..', '.rrrr..', '.rrrrr.', 'rrrrrrr', 'rrrrrr.', '.rrrr..'];
+const XMAS_SOCK_PAL = { w: '#ffffff', r: '#e5484d', g: '#3f9b5a' };
+const XMAS_TREE_ICON = ['....y....', '...ggg...', '..ggrgg..', '.ggggggg.', '..gyggg..', '.ggggrgg.', 'ggggggggg', '....b....'];
+const XMAS_TREE_PAL = { y: '#ffd23f', g: '#3f9b5a', r: '#e5484d', b: '#8a5a32' };
+const XMAS_SLED = [ // 會飛的雪橇（和紙飛機一樣大，碰撞範圍相同）
+  '...........ggpgg..',
+  '...........gpppg..',
+  '...........ggpgg..',
+  'y.rrrrrrrrrrrrrrr.',
+  'yrwwwwwwwwwwwwwwr.',
+  '.rrrrrrrrrrrrrrrr.',
+  '..y......y.....y..',
+  'yyyyyyyyyyyyyyyyyy'
+];
+const XMAS_SLED_PAL = { r: '#d93b40', w: '#ffffff', y: '#e8b84a', g: '#3f9b5a', p: '#ffd23f' };
+const XMAS_FLAKE = ['w.w.w', '.www.', 'wwwww', '.www.', 'w.w.w'];
+const XMAS_BELL = ['..y..', '.yyy.', '.yyy.', 'yyyyy', '..d..'];
+const XMAS_GIFT_COLORS = [['#d93b40', '#b02a30', '#ffd23f'], ['#3f9b5a', '#2c7343', '#ffffff'], ['#3e7bd6', '#2b5aa3', '#ffd23f'], ['#f4f1ea', '#d6cfc0', '#e5484d']];
+const XMAS_LIGHTS = ['#e5484d', '#ffd23f', '#3f9b5a', '#3e7bd6'];
+
+// 限定服裝：加進造型的清單（商店的「造型」頁）（limited 標記；price 是金幣，限定的不能用金幣買；socks 是聖誕襪的價格；reward 是限定獎勵）
+const XMAS_SHOP = [
+  ['hat', 'xm_beanie', { name: '毛線帽', socks: 30, sink: 2, rows: ['....ww....', '...wwww...', '..rrrrrr..', '.rrrrrrrr.', '.gggggggg.', 'wwwwwwwwww'], pal: { w: '#ffffff', r: '#d93b40', g: '#3f9b5a' } }],
+  ['hat', 'xm_antler', { name: '麋鹿角', socks: 40, sink: 1, rows: ['.b.b...b.b.', '.bbb...bbb.', '..b.....b..', '..bb...bb..'], pal: { b: '#8a5a32' } }],
+  ['hat', 'xm_holly', { name: '冬青花冠', socks: 40, sink: 1, rows: ['.g.gg.gg.g.', 'ggrggrggrgg'], pal: { g: '#2f7a46', r: '#e5484d' } }],
+  ['hat', 'xm_star', { name: '金星頭飾', socks: 60, sink: 1, rows: ['....y....', '...yyy...', 'yyyyyyyyy', '.yyyyyyy.', '..yyyyy..', '.yyy.yyy.', '.yy...yy.'], pal: { y: '#ffd23f' } }],
+  ['color', 'xm_ginger_cat', { char: 'cat', name: '薑餅貓', socks: 40, pal: { o: '#b86f38', d: '#7a4420', w: '#fff1dc' } }],
+  ['color', 'xm_red_rabbit', { char: 'rabbit', name: '聖誕紅兔', socks: 40, pal: { o: '#d94147', d: '#9e2a30', w: '#ffffff' } }],
+  ['color', 'xm_snow_penguin', { char: 'penguin', name: '雪人企鵝', socks: 40, pal: { o: '#f4f8ff', d: '#a9bdd8' } }],
+  ['trail', 'xm_snow', { name: '雪花', socks: 50, swatch: ['#ffffff', '#cfe6ff'] }],
+  ['trail', 'xm_lights', { name: '聖誕彩燈', socks: 60, swatch: XMAS_LIGHTS }],
+  ['hat', 'xm_icecrown', { name: '冰晶王冠', reward: 'boss', sink: 2, rows: ['c...c...c', 'cc.ccc.cc', 'ccccccccc', 'cbccwccbc', 'ccccccccc'], pal: { c: '#bfe6ff', b: '#3e7bd6', w: '#ffffff' } }],
+  ['trail', 'xm_bells', { name: '金色鈴鐺', reward: 'missions', swatch: ['#ffd23f', '#c98a1c'] }]
+];
+const XMAS_REWARD_TEXT = { boss: '打倒聖誕 Boss 獲得', missions: '5 關的任務全部完成獲得' };
+XMAS_SHOP.forEach(function (s) {
+  const map = s[0] === 'hat' ? STYLE_HATS : s[0] === 'trail' ? STYLE_TRAILS : STYLE_COLORS;
+  map[s[1]] = Object.assign({ price: 1e9, limited: 'xmas' }, s[2]);
+});
+STYLE_TRAILS.xm_snow.make = function (x, y) {
+  burst(x, y + (Math.random() - 0.5) * 16, 1, { speed: 22, angle: Math.PI, spread: 1.2, life: 0.8, size: 1, gravity: 40, colors: ['#ffffff'], world: true, sprite: XMAS_FLAKE, pal: { w: '#ffffff' } });
+};
+STYLE_TRAILS.xm_lights.make = function (x, y) {
+  xmas.lightI++;
+  burst(x, y - 3 + Math.sin(xmas.lightI * 0.8) * 4, 1, { speed: 0, life: 0.55, size: 3.6, colors: [XMAS_LIGHTS[xmas.lightI % XMAS_LIGHTS.length]], world: true });
+};
+STYLE_TRAILS.xm_bells.make = function (x, y) {
+  burst(x, y + (Math.random() - 0.5) * 14, 1, { speed: 20, angle: Math.PI, spread: 1, life: 0.7, size: 1, gravity: 25, colors: ['#ffd23f'], world: true, sprite: XMAS_BELL, pal: { y: '#ffd23f', d: '#c98a1c' } });
+};
+
+// 背景、Boss 外型、Boss 發射口
+THEMES.push(XMAS_THEME);
+BACKDROPS.xmas = drawBackdropXmas;
+BOSS_SHAPES.snowman = drawBossSnowman;
+BOSS_EMITTERS.snowman = [-32, -6];
+
+const xmas = { data: { socks: 0, cleared: [], mission: [], boss: false, bossWins: 0, day: '', dayGot: 0, converted: false, bells: false }, run: false, stage: 0, prevMode: 'endless', open: false, tab: 'stages', view: 'home', result: null, msg: '',
+               force: false, field: [], fi: 0, dropClock: 0, nextDrop: 0, popup: 0, popText: '', runGot: 0, lightI: 0, checkT: 0,
+               tune: false, planCache: {}, imgCache: {} };
+
+function xmasActive() {
+  const t = maintNow();
+  return xmas.force || (t >= XMAS_START && t < XMAS_END);
+}
+
+function xmasLoad() {
+  let d = null;
+  try { d = JSON.parse(localStorage.getItem(XMAS_STORAGE_KEY) || 'null'); } catch (err) { d = null; }
+  d = d && typeof d === 'object' ? d : {};
+  xmas.data = { socks: Math.max(0, d.socks | 0), cleared: [], mission: [], boss: !!d.boss, bossWins: d.bossWins | 0,
+                day: typeof d.day === 'string' ? d.day : '', dayGot: d.dayGot | 0, converted: !!d.converted, bells: !!d.bells };
+  for (let i = 0; i < XMAS_LEVELS.length; i++) {
+    xmas.data.cleared[i] = !!(d.cleared && d.cleared[i]);
+    xmas.data.mission[i] = !!(d.mission && d.mission[i]);
+  }
+  xmasCheckEnd();
+}
+
+function xmasSave() {
+  try { localStorage.setItem(XMAS_STORAGE_KEY, JSON.stringify(xmas.data)); } catch (err) { /* 無法儲存就只在本次有效 */ }
+}
+
+// 今天還能拿幾隻（換日就重算）
+function xmasDayLeft() {
+  const k = todayKey();
+  if (xmas.data.day !== k) { xmas.data.day = k; xmas.data.dayGot = 0; }
+  return Math.max(0, XMAS_DAILY_CAP - xmas.data.dayGot);
+}
+
+// 給聖誕襪；capped 的算在每天的上限裡。回傳實際給了幾隻
+function xmasGive(n, capped) {
+  if (capped) {
+    n = Math.min(n, xmasDayLeft());
+    xmas.data.dayGot += n;
+  }
+  xmas.data.socks += n;
+  xmasSave();
+  return n;
+}
+
+// 活動結束了：沒用完的聖誕襪換成金幣（只換一次）
+function xmasCheckEnd() {
+  if (xmas.force || xmas.run || xmas.data.converted || maintNow() < XMAS_END) return;
+  const n = xmas.data.socks | 0;
+  xmas.data.converted = true;
+  xmas.data.socks = 0;
+  xmasSave();
+  if (n > 0) {
+    wallet += n * XMAS_SOCK_COINS;
+    saveWallet();
+    ticketNote = { text: '聖誕活動結束了：剩下的 ' + n + ' 隻聖誕襪換成了 ' + n * XMAS_SOCK_COINS + ' 金幣', until: performance.now() + 7000 };
+  }
+}
+
+// 現在玩的關卡（聖誕關卡或一般關卡）、Boss（聖誕 Boss 或一般 Boss）
+function curLevel() { return xmas.run && xmas.stage < XMAS_BOSS_STAGE ? XMAS_LEVELS[xmas.stage] : LEVELS[levelIndex]; }
+function curBoss() { return xmas.run && xmas.stage === XMAS_BOSS_STAGE ? XMAS_BOSS : BOSSES[bossIndex]; }
+
+function xmasMissionText(m) {
+  switch (m.type) {
+    case 'coins': return '收集 ' + m.goal + ' 枚金幣';
+    case 'airCoins': return '在空中撿到 ' + m.goal + ' 枚金幣';
+    case 'duckFlyers': return '蹲下閃過 ' + m.goal + ' 台雪橇';
+    case 'streak': return '連續撿到 ' + m.goal + ' 枚金幣不漏接';
+    case 'noHit': return '一次都沒撞到就通關（護盾擋下也算）';
+  }
+  return '';
+}
+
+// 聖誕關卡的配置：和一般關卡一樣（buildPlan），再在 3 組紙箱的正上方（跳到最高點的高度）各放一隻聖誕襪
+function xmasPlan(k) {
+  const key = k + ':' + character.id;
+  if (xmas.planCache[key]) return xmas.planCache[key];
+  const p = buildPlan(-1, character, XMAS_LEVELS[k]);
+  const groups = [];
+  for (let i = 0; i < p.obstacles.length; i++) {
+    const o = p.obstacles[i], last = groups[groups.length - 1];
+    if (o.type !== 'box') continue;
+    if (last && Math.abs(last.end - o.wx) < 0.5) last.end = o.wx + o.w;
+    else groups.push({ start: o.wx, end: o.wx + o.w });
+  }
+  const apex = arcCoinOffsets(1, character.stats.jumpMul)[2][1];
+  p.socks = [0.25, 0.55, 0.85].map(function (f) {
+    const g = groups[Math.min(groups.length - 1, Math.floor(groups.length * f))];
+    return g ? { wx: (g.start + g.end) / 2, y: apex } : null;
+  }).filter(Boolean).sort(function (a, b) { return a.wx - b.wx; });
+  xmas.planCache[key] = p;
+  return p;
+}
+
+/* ---- 開始、結束 ---- */
+function xmasUnlocked(i) {
+  if (i === XMAS_BOSS_STAGE) return XMAS_LEVELS.every(function (L, k) { return !!xmas.data.cleared[k]; });
+  return i === 0 || xmas.data.cleared[i - 1];
+}
+
+// 從活動面板出發：借用關卡模式或 Boss 戰（不改存起來的模式，結束後換回原本的）
+function xmasStart(i) {
+  if (!xmasActive() || !xmasUnlocked(i) || maint.locked) return;
+  xmasHidePanel();
+  closeAllPanels();
+  if (!xmas.run) xmas.prevMode = mode;
+  xmas.run = true;
+  xmas.stage = i;
+  xmas.result = null;
+  mode = i === XMAS_BOSS_STAGE ? 'boss' : 'level';
+  startGame();
+}
+
+// startGame 呼叫：場上的聖誕襪清空，無盡模式的出現時間重算
+function xmasResetRun() {
+  xmas.field = [];
+  xmas.fi = 0;
+  xmas.dropClock = 0;
+  xmas.nextDrop = rand(12, 20);
+  xmas.runGot = 0;
+  xmas.popup = 0;
+  if (xmas.run) music.step = 0; // 聖誕關卡的配樂從頭開始
+}
+
+// 離開活動：回到原本的模式、待機畫面
+function xmasExit() {
+  if (!xmas.run) return;
+  xmas.run = false;
+  xmas.field = []; // 場上沒撿到的收掉，不要留在選單畫面
+  mode = xmas.prevMode;
+  resetToIdle();
+  if (mode !== 'endless') setStageTheme();
+  xmasCheckEnd();
+}
+
+// 通過聖誕關卡（completeLevel 改叫這裡）
+function xmasCompleteLevel() {
+  const k = xmas.stage, L = XMAS_LEVELS[k], d = xmas.data, ms = missionStatus();
+  const achieved = ms.done || (ms.untilEnd && !ms.failed), lines = [];
+  if (xmas.runGot) lines.push('場上撿到：聖誕襪 +' + xmas.runGot);
+  if (!d.cleared[k]) {
+    xmasGive(L.reward.clear, false);
+    lines.push('第一次通關：聖誕襪 +' + L.reward.clear);
+  } else {
+    const g = xmasGive(XMAS_REPLAY, true);
+    lines.push(g ? '再次通關：聖誕襪 +' + g : '再次通關（今天能拿的聖誕襪已經拿滿了）');
+  }
+  if (achieved && !d.mission[k]) {
+    xmasGive(L.reward.mission, false);
+    lines.push('任務完成：聖誕襪 +' + L.reward.mission);
+  }
+  d.cleared[k] = true;
+  if (achieved) d.mission[k] = true;
+  if (XMAS_LEVELS.every(function (L2, j) { return !!d.mission[j]; }) && !d.bells) {
+    d.bells = true;
+    style.owned.xm_bells = 1;
+    styleSave();
+    lines.push('5 關的任務全部完成：得到限定拖尾「金色鈴鐺」！');
+  }
+  if (k === XMAS_LEVELS.length - 1 && !d.boss) lines.push('聖誕 Boss「' + XMAS_BOSS.name + '」出現了！');
+  xmasSave();
+  xmas.result = { win: true, title: L.name + ' 通關！', sub: (achieved ? '✓ 任務：' : '✗ 任務：') + xmasMissionText(L.mission), lines: lines };
+  state = 'clear';
+  overAt = performance.now();
+  if (player.onGround) player.frame = 'stand';
+  saveWallet();
+  playClearSound();
+  celebrate(2.2);
+  haptic('success');
+  setTimeout(xmasAfterRun, 1300);
+}
+
+// 打倒聖誕 Boss（completeBoss 改叫這裡）
+function xmasCompleteBoss() {
+  const d = xmas.data, lines = [];
+  if (xmas.runGot) lines.push('場上撿到：聖誕襪 +' + xmas.runGot);
+  if (!d.boss) {
+    xmasGive(XMAS_BOSS_FIRST, false);
+    style.owned.xm_icecrown = 1;
+    styleSave();
+    lines.push('第一次打倒：聖誕襪 +' + XMAS_BOSS_FIRST);
+    lines.push('得到限定帽子「冰晶王冠」！（到「商店」→「造型」或限定商城戴上）');
+  } else {
+    const g = xmasGive(XMAS_BOSS_REPLAY, true);
+    lines.push(g ? '再次打倒：聖誕襪 +' + g : '再次打倒（今天能拿的聖誕襪已經拿滿了）');
+  }
+  d.boss = true;
+  d.bossWins++;
+  xmasSave();
+  xmas.result = { win: true, title: '打倒' + XMAS_BOSS.name + '了！', sub: '聖誕快樂！', lines: lines };
+  state = 'clear';
+  overAt = performance.now();
+  if (player.onGround) player.frame = 'stand';
+  saveWallet();
+  playClearSound();
+  celebrate(2.6);
+  haptic('success');
+  setTimeout(xmasAfterRun, 1500);
+}
+
+// 這一局結束了（失敗由 endGame 叫）：打開活動面板顯示結果
+function xmasAfterRun() {
+  if (!xmas.run || state === 'running') return;
+  if (!xmas.result) {
+    const boss = xmas.stage === XMAS_BOSS_STAGE;
+    xmas.result = { win: false, title: boss ? '被' + XMAS_BOSS.name + '打敗了…' : '撞到了…',
+                    sub: boss ? '再挑戰一次吧！不用入場券。' : XMAS_LEVELS[xmas.stage].name + '：再試一次吧！',
+                    lines: xmas.runGot ? ['場上撿到：聖誕襪 +' + xmas.runGot + '（撿到的會保留）'] : [] };
+  }
+  xmasShow('result');
+}
+
+/* ---- 場上的聖誕襪 ---- */
+// update() 每個影格呼叫：聖誕關卡照配置放上場；活動期間的無盡模式隔一段時間出現一隻（跳起來才拿得到）
+function xmasUpdateField(dt, dx) {
+  if (xmas.popup > 0) xmas.popup = Math.max(0, xmas.popup - dt);
+  if (xmas.run && mode === 'level' && plan && plan.socks) {
+    while (xmas.fi < plan.socks.length && plan.socks[xmas.fi].wx - distance + playerX < viewW + 40) {
+      const s = plan.socks[xmas.fi++];
+      if (xmasDayLeft() > 0) xmas.field.push({ x: s.wx - distance + playerX, y: s.y, phase: rand(0, 6.28) });
+    }
+  } else if (!xmas.run && xmasActive() && mode === 'endless' && !tutorial && !pvp.run && !(player.dashTime > 0)) {
+    xmas.dropClock += dt;
+    if (xmas.dropClock >= xmas.nextDrop && !xmas.field.length) {
+      xmas.nextDrop = xmas.dropClock + rand(XMAS_ENDLESS_GAP[0], XMAS_ENDLESS_GAP[1]);
+      if (xmasDayLeft() > 0) xmas.field.push({ x: viewW + 30, y: arcCoinOffsets(1, character.stats.jumpMul)[2][1] * 0.8, phase: rand(0, 6.28) });
+    }
+  }
+  if (!xmas.field.length) return;
+  const p = playerHitbox(), hw = 9, hh = 11;
+  for (let i = xmas.field.length - 1; i >= 0; i--) {
+    const s = xmas.field[i];
+    s.x -= dx;
+    if (s.x + hw > p.x0 - 4 && s.x - hw < p.x1 + 4 && s.y + hh > p.y0 - 4 && s.y - hh < p.y1 + 4) {
+      xmas.field.splice(i, 1);
+      const g = xmasGive(1, true);
+      xmas.runGot += g;
+      xmas.popup = 1.3;
+      xmas.popText = g ? '+1 聖誕襪' : '今天的聖誕襪拿滿了';
+      burst(s.x, groundY - s.y, 16, { speed: 140, life: 0.6, size: 4, drag: 2.5, colors: ['#e5484d', '#ffffff', '#3f9b5a', '#ffd23f'], world: true });
+      haptic('light');
+      playTicketSound();
+    } else if (s.x < -30) {
+      xmas.field.splice(i, 1);
+    }
+  }
+}
+
+function drawXmasField() {
+  for (let i = 0; i < xmas.field.length; i++) {
+    const s = xmas.field[i], bob = Math.sin(clock * 4 + s.phase) * 2;
+    const w = XMAS_SOCK[0].length * 2.2, h = XMAS_SOCK.length * 2.2, x = s.x - w / 2, y = groundY - s.y - h / 2 + bob;
+    withAlpha(0.35 + 0.15 * Math.sin(clock * 6 + s.phase), function () { drawDisc(s.x, groundY - s.y + bob, 15, '#fff6c9'); });
+    drawSpriteOutline(XMAS_SOCK, x, y, XMAS_SOCK_PAL, 2.2, 1.2, COLOR_INK);
+    drawSprite(XMAS_SOCK, x, y, XMAS_SOCK_PAL, 2.2);
+  }
+}
+
+// 跑步中：金幣底下顯示聖誕襪的數量；撿到時主角頭上冒「+1 聖誕襪」
+function drawXmasHud() {
+  if (state !== 'running') return;
+  const show = xmas.run || (xmasActive() && mode === 'endless' && !tutorial && !pvp.run);
+  if (!show) return;
+  const x = 14 + safeLeft, y = 22 + safeTop + (character.stats.shield ? 56 : 28), text = String(xmas.data.socks);
+  ctx.font = 'bold ' + Math.round(14 * K) + 'px ' + FONT_MONO;
+  const tw = ctx.measureText(text).width / K;
+  withAlpha(0.85, function () { fillBox(x - 8, y - 12, 34 + tw, 24, COLOR_BG); });
+  drawSprite(XMAS_SOCK, x - 1, y - 9, XMAS_SOCK_PAL, 2);
+  drawText(text, x + 16, y, 14, COLOR_INK, 'left', FONT_MONO);
+  if (xmas.popup > 0) {
+    const k = xmas.popup / 1.3;
+    withAlpha(Math.min(1, k * 2), function () {
+      drawText(xmas.popText, playerX + STAND_W / 2, groundY - player.y - STAND_H - 16 - (1 - k) * 14, 12, '#e5484d', 'center', FONT_UI);
+    });
+  }
+}
+
+/* ---- 畫面：背景、障礙物、Boss ---- */
+// 聖誕夜：星空、積雪的遠山、亮著燈的小屋、掛滿燈泡的聖誕樹
+function drawBackdropXmas() {
+  for (let i = 0; i < stars.length; i++) {
+    const st = stars[i];
+    if (Math.sin(clock * 2 + st.phase) > -0.55) fillBox(st.x, st.y, st.s, st.s, '#fff6c9');
+  }
+  tileAcross(480, bgScroll * 0.06, function (x) {
+    drawHill(x + 90, groundY, 140, 62, '#3a4d78');
+    drawHill(x + 330, groundY, 120, 50, '#3a4d78');
+    drawHill(x + 90, groundY - 50, 40, 12, '#dfe9f7');
+    drawHill(x + 330, groundY - 40, 34, 10, '#dfe9f7');
+  });
+  tileAcross(440, bgScroll * 0.15, function (x) {
+    [[80, 1], [300, 0.85]].forEach(function (h) {
+      const cx = x + h[0], s = h[1], w = 46 * s, hh = 30 * s, top = groundY - hh;
+      fillBox(cx - w / 2, top, w, hh, '#4a3a5c');
+      drawPeak(cx, top + 1, w / 2 + 6, 20 * s, '#4a3a5c', '#f4f9ff', 20 * s);
+      fillBox(cx + w / 2 - 12 * s, top - 18 * s, 6 * s, 12 * s, '#4a3a5c');
+      const lit = Math.sin(clock * 0.7 + h[0]) > -0.9 ? '#ffd98a' : '#c9a35c';
+      fillBox(cx - w / 2 + 6 * s, top + 8 * s, 9 * s, 8 * s, lit);
+      fillBox(cx + w / 2 - 15 * s, top + 8 * s, 9 * s, 8 * s, lit);
+      fillBox(cx - 4 * s, top + hh - 13 * s, 8 * s, 13 * s, '#2a2433');
+    });
+  });
+  tileAcross(320, bgScroll * 0.32, function (x) {
+    [[70, 1], [220, 0.75]].forEach(function (tr) {
+      const cx = x + tr[0], s = tr[1], base = groundY;
+      fillBox(cx - 3 * s, base - 10 * s, 6 * s, 10 * s, '#6b4a2e');
+      drawPeak(cx, base - 8 * s, 26 * s, 26 * s, '#2f6b4f', '#f4f9ff', 5 * s);
+      drawPeak(cx, base - 26 * s, 21 * s, 24 * s, '#2f6b4f', '#f4f9ff', 5 * s);
+      drawPeak(cx, base - 42 * s, 15 * s, 22 * s, '#2f6b4f', '#f4f9ff', 6 * s);
+      for (let k = 0; k < 7; k++) {
+        const ly = base - 14 * s - k * 7 * s, lx = cx + Math.sin(k * 2.3) * (18 - k * 2) * s;
+        fillBox(lx - 1.5, ly - 1.5, 3, 3, XMAS_LIGHTS[(k + Math.floor(clock * 2)) % XMAS_LIGHTS.length]);
+      }
+      drawSprite(STYLE_STAR, cx - 5, base - 70 * s, { y: '#ffd23f' }, 2);
+    });
+  });
+}
+
+// 聖誕關卡的紙箱 → 禮物盒（大小、碰撞範圍和紙箱一樣）
+function drawGiftBox(o) {
+  const top = groundY - o.h, g = HAZARD_HALO_W, col = XMAS_GIFT_COLORS[Math.round(o.w * 7 + o.h * 3) % XMAS_GIFT_COLORS.length];
+  fillBox(o.x - g, top - g, o.w + g * 2, o.h + g, HAZARD_HALO);
+  fillBox(o.x, top, o.w, o.h, COLOR_INK);
+  fillBox(o.x + 2, top + 2, o.w - 4, o.h - 2, col[0]);
+  fillBox(o.x + 2, top + 2, o.w - 4, 5, col[1]);
+  fillBox(o.x + o.w / 2 - 2, top + 2, 4, o.h - 2, col[2]);
+  fillBox(o.x + o.w / 2 - 6, top - 3, 5, 4, col[2]);
+  fillBox(o.x + o.w / 2 + 1, top - 3, 5, 4, col[2]);
+}
+
+// 聖誕關卡的紙飛機 → 會飛的雪橇
+function drawSled(o) {
+  const y = groundY - o.alt - o.h;
+  drawSpriteOutline(XMAS_SLED, o.x, y, XMAS_SLED_PAL, PIXEL, HAZARD_HALO_W, HAZARD_HALO);
+  drawSpriteOutline(XMAS_SLED, o.x, y, XMAS_SLED_PAL, PIXEL, 1, HAZARD_EDGE);
+  drawSprite(XMAS_SLED, o.x, y, XMAS_SLED_PAL, PIXEL);
+}
+
+// 聖誕 Boss 的攻擊：滾地炸彈 → 大雪球、飛彈 → 冰柱、空投箱 → 禮物
+function drawSnowball(o) {
+  const cx = o.x + o.w / 2, cy = groundY - o.alt - o.h / 2, a = -o.x * 0.12;
+  drawDisc(cx, cy, 10 + 1.5 + HAZARD_HALO_W, HAZARD_HALO);
+  drawDisc(cx, cy, 11.5, HAZARD_EDGE);
+  drawDisc(cx, cy, 10, '#f2f7ff');
+  fillBox(cx + Math.cos(a) * 5 - 2, cy + Math.sin(a) * 5 - 2, 4, 4, '#b9cbe3');
+  fillBox(cx + Math.cos(a + 2.4) * 5 - 1.5, cy + Math.sin(a + 2.4) * 5 - 1.5, 3, 3, '#cfdcec');
+}
+
+function drawIcicle(o) {
+  const y = groundY - o.alt - o.h;
+  for (let j = 1; j <= 3; j++) withAlpha(0.5 * (1 - j / 4), function () { fillBox(o.x + o.w + j * 7, y + 5 + (j % 2) * 3, 3, 3, '#ffffff'); });
+  const parts = [[8, 2, 18, 10], [3, 3, 5, 8], [0, 5, 3, 4]];
+  const g = HAZARD_HALO_W + 1.5;
+  for (let i = 0; i < parts.length; i++) fillBox(o.x + parts[i][0] - g, y + parts[i][1] - g, parts[i][2] + g * 2, parts[i][3] + g * 2, HAZARD_HALO);
+  for (let i = 0; i < parts.length; i++) fillBox(o.x + parts[i][0] - 1.5, y + parts[i][1] - 1.5, parts[i][2] + 3, parts[i][3] + 3, HAZARD_EDGE);
+  fillBox(o.x + 8, y + 2, 18, 10, '#bfe6ff');
+  fillBox(o.x + 3, y + 3, 5, 8, '#9fd2f2');
+  fillBox(o.x, y + 5, 3, 4, '#7cc4ff');
+  fillBox(o.x + 10, y + 4, 12, 2, '#ffffff');
+}
+
+function drawGiftDrop(o) {
+  const top = groundY - o.alt - o.h;
+  if (o.falling) {
+    const cx = o.x + o.w / 2, py = top - 30;
+    for (let r = 0; r < 8; r++) {
+      const half = 18 * Math.sqrt(1 - Math.pow((7 - r) / 8, 2));
+      fillBox(cx - half, py + r * 2, half * 2, 2, r % 2 ? '#ffffff' : '#3f9b5a');
+    }
+    fillBox(cx - 17, py + 16, 1, 14, COLOR_INK);
+    fillBox(cx + 16, py + 16, 1, 14, COLOR_INK);
+  }
+  const g = HAZARD_HALO_W;
+  fillBox(o.x - g, top - g, o.w + g * 2, o.h + g * (o.alt > 0 ? 2 : 1), HAZARD_HALO);
+  fillBox(o.x, top, o.w, o.h, COLOR_INK);
+  fillBox(o.x + 2, top + 2, o.w - 4, o.h - 4, '#d93b40');
+  fillBox(o.x + 2, top + o.h / 2 - 1, o.w - 4, 3, '#ffd23f');
+  fillBox(o.x + o.w / 2 - 1.5, top + 2, 3, o.h - 4, '#ffd23f');
+}
+
+// Boss 外型：暴走雪人王（兩顆雪球疊起來、高帽子、圍巾、紅蘿蔔鼻子、揮舞的樹枝手臂）
+function drawBossSnowman(x, y, c) {
+  const wave = Math.sin(clock * 5) * 4, ink = '#2a2433';
+  for (let k = 0; k < 6; k++) {
+    fillBox(x - 24 - k * 4, y + 2 - k * 3 - (k > 3 ? wave : 0), 5, 3, '#7a5236');
+    fillBox(x + 19 + k * 4, y + 2 - k * 3 + (k > 3 ? wave : 0), 5, 3, '#7a5236');
+  }
+  drawDisc(x, y + 10, 26, c[1]);
+  drawDisc(x, y + 10, 24, c[0]);
+  drawDisc(x, y - 22, 17, c[1]);
+  drawDisc(x, y - 22, 15, c[0]);
+  fillBox(x - 14, y - 9, 28, 6, c[2]);
+  fillBox(x + 5, y - 4, 6, 14, c[2]);
+  for (let k = 0; k < 3; k++) fillBox(x - 2, y + 4 + k * 9, 5, 5, ink);
+  fillBox(x - 10, y - 27, 5, 5, ink);
+  fillBox(x + 3, y - 27, 5, 5, ink);
+  fillBox(x - 12, y - 32, 8, 2, ink);
+  fillBox(x - 6, y - 31, 3, 2, ink);
+  fillBox(x + 3, y - 31, 3, 2, ink);
+  fillBox(x + 5, y - 32, 8, 2, ink);
+  fillBox(x - 17, y - 22, 13, 4, '#ff8f3c');
+  fillBox(x - 21, y - 21, 4, 2, '#ff8f3c');
+  for (let k = 0; k < 4; k++) fillBox(x - 7 + k * 4, y - 15 + (k === 0 || k === 3 ? -1 : 0), 2, 2, ink);
+  fillBox(x - 17, y - 40, 34, 5, ink);
+  fillBox(x - 11, y - 58, 22, 19, ink);
+  fillBox(x - 11, y - 45, 22, 4, c[2]);
+  fillBox(x + 4, y - 47, 4, 4, '#3f9b5a');
+  fillBox(x + 7, y - 48, 3, 3, '#e5484d');
+}
+
+/* ---- 配樂：兩首都是用沒有著作權的傳統聖誕歌改編 ---- */
+// 活動期間的背景音樂：〈Jingle Bells〉（1857 年）副歌 16 小節接主歌 16 小節，F 大調，大約 46 秒循環一次。
+// 12/16 起選單、無盡、關卡、線上對戰、聖誕關卡都放這一首；Boss 戰和開場動畫用自己的配樂。
+// 每一格是八分音符，一行 4 小節（32 格），0 是把前一個音拉長
+const XMAS_TUNE_BPM = 168;
+const XMAS_TUNE = [
+  81, 0, 81, 0, 81, 0, 0, 0,   81, 0, 81, 0, 81, 0, 0, 0,   81, 0, 84, 0, 77, 0, 0, 79,  81, 0, 0, 0, 0, 0, 0, 0,
+  82, 0, 82, 0, 82, 0, 0, 82,  82, 0, 81, 0, 81, 0, 81, 81, 81, 0, 79, 0, 79, 0, 81, 0,  79, 0, 0, 0, 84, 0, 0, 0,
+  81, 0, 81, 0, 81, 0, 0, 0,   81, 0, 81, 0, 81, 0, 0, 0,   81, 0, 84, 0, 77, 0, 0, 79,  81, 0, 0, 0, 0, 0, 0, 0,
+  82, 0, 82, 0, 82, 0, 0, 82,  82, 0, 81, 0, 81, 0, 81, 81, 84, 0, 84, 0, 82, 0, 79, 0,  77, 0, 0, 0, 0, 0, 0, 0,
+  72, 0, 81, 0, 79, 0, 77, 0,  72, 0, 0, 0, 0, 0, 72, 72,  72, 0, 81, 0, 79, 0, 77, 0,  74, 0, 0, 0, 0, 0, 0, 0,
+  74, 0, 82, 0, 81, 0, 79, 0,  76, 0, 0, 0, 0, 0, 0, 0,    84, 0, 84, 0, 82, 0, 79, 0,  81, 0, 0, 0, 0, 0, 0, 0,
+  72, 0, 81, 0, 79, 0, 77, 0,  72, 0, 0, 0, 0, 0, 0, 0,    72, 0, 81, 0, 79, 0, 77, 0,  74, 0, 0, 0, 0, 0, 74, 0,
+  74, 0, 82, 0, 81, 0, 79, 0,  84, 0, 84, 0, 84, 0, 84, 0, 86, 0, 84, 0, 82, 0, 79, 0,  77, 0, 0, 0, 84, 0, 0, 0];
+const XMAS_CHORDS = { F: [41, [57, 60, 65]], B: [46, [58, 62, 65]], G: [43, [59, 62, 65]], C: [36, [58, 60, 64]], M: [43, [58, 62, 67]] }; // B 是降 B，M 是 G 小調
+const XMAS_HARMONY = 'FF FF FF FF BB FF GG CC FF FF FF FF BB FF CC FF FF FF FF BB BM CC CC FF FF FF FF BB BM CC CC FC'.replace(/ /g, ''); // 半小節一個和弦
+function xmasTuneOn() { return xmas.run || xmasActive(); } // Boss 戰鬥配樂、開場動畫播放時，背景音樂本來就會靜音
+function xmasMusicUntil(until) {
+  const sd = 60 / XMAS_TUNE_BPM / 2, len = XMAS_TUNE.length;
+  while (music.nextTime < until) {
+    const i = music.step % len, s = i % 8, bar = Math.floor(i / 8), t = music.nextTime, n = XMAS_TUNE[i], verse = bar >= 16;
+    const h = Math.floor(i / 4), c = XMAS_CHORDS[XMAS_HARMONY[h]], same = h % 2 && XMAS_HARMONY[h] === XMAS_HARMONY[h - 1];
+    if (n) { // 旋律：方波＋三角波，高八度疊一層音樂盒
+      let k = 1;
+      while (k < 6 && !XMAS_TUNE[(i + k) % len]) k++;
+      playNote('square', n, t, sd * Math.min(k, 4), 0.047, 0.006, 0.65);
+      playNote('triangle', n, t, sd * k * 1.05, 0.138, 0.006, 0.75);
+      playNote('sine', n + 12, t, sd * 6, 0.095, 0.003, 0.05);
+    }
+    if (s % 4 === 0) {
+      playNote('triangle', c[0] + (same ? 7 : 0), t, sd * 2, 0.215, 0.01, 0.5); // 嗯—啪
+      for (let k = 0; k < 3; k++) playNote('sine', c[1][k], t, sd * 4.6, 0.052, 0.04, 0.85); // 一直墊著的和弦，音和音之間才不會空掉
+    }
+    if (s % 4 === 2) for (let k = 0; k < 3; k++) playNote('triangle', c[1][k], t, sd * 1.6, 0.06, 0.008, 0.25);
+    if (verse && s % 2 === 1) playNote('triangle', c[1][(i >> 1) % 3] + 12, t, sd * 1.4, 0.039, 0.006, 0); // 後半段多一條撥弦
+    if (s % 2 === 0) playNoise(t, 0.09, s % 4 === 0 ? 0.26 : 0.17, 5600, 4800, music.master); // 雪橇鈴
+    else if (verse) playNoise(t, 0.05, 0.086, 5600, 5000, music.master);
+    if (s === 0 || s === 4) playSweep('sine', 140, 62, t, 0.12, 0.17, music.master);
+    if (s === 2 || s === 6) playNoise(t, 0.09, 0.12, 2400, 1200, music.master);
+    music.step++;
+    music.nextTime += sd;
+  }
+}
+
+// 暴走雪人王：〈God Rest Ye Merry, Gentlemen〉（英國傳統歌）改成 E 小調的快速戰鬥版，20 小節循環；chime 是旋律上面疊一層鐘聲
+BATTLE_TRACKS.yeti = { name: '暴風雪', bpm: 166, key: 40, fierce: true, chime: true, gain: 0.96,
+  roots: [0, -4, 5, -5, 0, -4, 5, -5, 5, 3, 0, -2, 3, -5, -4, -2, 3, -5, 0, -5], quality: ['m'],
+  bass: [0, 0, 12, 0, 0, 12, 0, 12], gallop: [0, 1, 0, 1, 0, 1, 1, 1],
+  kick: [1, 0, 2, 0, 1, 0, 1, 1], snare: [0, 0, 1, 0, 0, 0, 1, 0], stab: [1, 0, 0, 1, 0, 0, 1, 0],
+  lead: [76, 0, 83, 83, 83, 0, 81, 0,  79, 0, 78, 0, 76, 0, 74, 0,  76, 0, 78, 0, 79, 0, 81, 0,  83, 0, 0, 83, 81, 78, 76, 0,
+         76, 0, 83, 83, 83, 0, 81, 0,  79, 0, 78, 0, 76, 0, 74, 0,  76, 0, 78, 0, 79, 0, 81, 0,  83, 0, 0, 78, 81, 0, 83, 0,
+         84, 0, 81, 0, 83, 0, 84, 0,   86, 0, 88, 0, 83, 0, 81, 0,  79, 0, 76, 0, 78, 0, 79, 0,  81, 0, 0, 0, 79, 0, 81, 0,
+         83, 0, 0, 83, 84, 0, 83, 0,   83, 0, 81, 0, 79, 0, 78, 0,  76, 0, 0, 0, 79, 0, 78, 76,  81, 0, 0, 0, 79, 0, 81, 0,
+         83, 0, 84, 0, 86, 0, 88, 0,   83, 0, 81, 0, 79, 0, 78, 0,  76, 0, 0, 76, 79, 0, 83, 0,  87, 0, 83, 0, 78, 0, 76, 0] };
+
+/* ---- 選單上的「聖誕」按鈕 ---- */
+// 位置：「公告」旁邊的活動按鈕位置（12/17 的介面整理定的 eventButtonRect）
+function xmasButtonRect() {
+  return eventButtonRect();
+}
+
+function drawXmasButton() {
+  if (!newsButtonVisible() || !xmasActive()) return;
+  const r = xmasButtonRect(), mid = r.y + r.h / 2;
+  fillBox(r.x, r.y, r.w, r.h, '#d93b40');
+  strokeBox(r.x, r.y, r.w, r.h, 2, COLOR_INK);
+  drawSprite(XMAS_TREE_ICON, r.x + 6, mid - 6.5, XMAS_TREE_PAL, 1.5);
+  drawText('聖誕', r.x + 26, mid, 13, '#ffffff', 'left', FONT_UI);
+  if (Math.floor(clock * 2) % 2) fillBox(r.x + r.w - 6, r.y - 3, 6, 6, '#ffd23f');
+}
+
+function xmasButtonTap(x, y) {
+  if (!newsButtonVisible() || !xmasActive()) return false;
+  const r = xmasButtonRect();
+  if (x < r.x - 4 || x > r.x + r.w + 4 || y < r.y - 4 || y > r.y + r.h + 4) return false;
+  xmasOpenPanel();
+  return true;
+}
+
+// 每一幀呼叫：活動剛好結束時把聖誕襪換成金幣
+function xmasFrame(dt) {
+  xmas.checkT -= dt;
+  if (xmas.checkT > 0) return;
+  xmas.checkT = 5;
+  if (state !== 'running') xmasCheckEnd();
+  if (xmas.open && !xmasActive() && !xmas.run) xmasHidePanel();
+}
+
+/* ---- 活動面板（網頁的 DOM，樣子沿用排行榜、造型的畫面） ---- */
+function xmasImg(rows, pal, px) {
+  const key = rows.join('') + px;
+  if (xmas.imgCache[key]) return xmas.imgCache[key];
+  const cv = document.createElement('canvas');
+  cv.width = rows[0].length * px;
+  cv.height = rows.length * px;
+  const g = cv.getContext('2d');
+  for (let y = 0; y < rows.length; y++) for (let x = 0; x < rows[y].length; x++) {
+    const col = pal[rows[y][x]];
+    if (col) { g.fillStyle = col; g.fillRect(x * px, y * px, px, px); }
+  }
+  xmas.imgCache[key] = cv.toDataURL();
+  return xmas.imgCache[key];
+}
+
+function xmasBuildPanel() {
+  const css = document.createElement('style');
+  css.textContent = [
+    '#xmas-panel { position: fixed; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; box-sizing: border-box;',
+    '  padding: max(12px, env(safe-area-inset-top, 0px)) max(12px, env(safe-area-inset-right, 0px)) max(12px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));',
+    '  background: rgba(29, 22, 40, 0.6); touch-action: pan-y; }',
+    '#xmas-panel[hidden] { display: none; }',
+    '#xmas-panel .cloud-card { max-width: 480px; }',
+    '.xm-hero { background: #1d2a4a; color: #fff; border: 3px solid #3d3552; padding: 10px 12px; margin: 0 0 8px; display: flex; gap: 10px; align-items: center; }',
+    '.xm-hero img { width: 36px; height: 32px; image-rendering: pixelated; flex: none; }',
+    '.xm-hero b { font-size: 17px; display: block; }',
+    '.xm-hero small { color: #cfe0ff; font-size: 12px; line-height: 1.45; display: block; }',
+    '.xm-socks { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-weight: 700; flex-wrap: wrap; }',
+    '.xm-socks img { width: 14px; height: 18px; image-rendering: pixelated; }',
+    '.xm-socks .n { font: 800 17px "Courier New", Menlo, monospace; color: #c0392b; }',
+    '.xm-socks small { color: #6b6485; font-weight: 400; font-size: 12px; }',
+    '.xm-list { display: flex; flex-direction: column; gap: 6px; margin: 0 0 8px; }',
+    '.xm-row { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; gap: 8px; align-items: center; border: 2px solid #3d3552; background: #fff; padding: 6px 8px; }',
+    '.xm-row.boss { background: #fff1f0; }',
+    '.xm-row.locked { opacity: 0.55; }',
+    '.xm-no { font: 800 16px "Courier New", Menlo, monospace; text-align: center; color: #c0392b; }',
+    '.xm-name { font-weight: 700; }',
+    '.xm-stars { color: #c98a1c; font-size: 13px; margin-left: 4px; letter-spacing: 1px; }',
+    '.xm-sub { font-size: 12px; color: #6b6485; line-height: 1.4; }',
+    '.xm-row .cloud-btn { width: auto; margin: 0; padding: 6px 12px; font-size: 14px; }',
+    '.xm-tag { display: inline-block; background: #c0392b; color: #fff; font-size: 11px; padding: 0 5px; margin: 0 0 2px; }',
+    '.xm-banner { font-size: 24px; font-weight: 900; text-align: center; padding: 6px; border: 3px solid #3d3552; margin: 0 0 4px; }',
+    '.xm-banner.win { background: #ffd23f; } .xm-banner.lose { background: #e2dccd; }',
+    '.xm-lines { margin: 0 0 10px; padding: 8px 10px 8px 26px; background: #fff; border: 2px solid #3d3552; }',
+    '.xm-lines li { margin: 2px 0; }'
+  ].join('\n');
+  document.head.appendChild(css);
+  const box = document.createElement('div');
+  box.id = 'xmas-panel';
+  box.hidden = true;
+  box.innerHTML = '<div class="cloud-card" role="dialog" aria-modal="true" aria-labelledby="xmas-title">' +
+    '<div class="cloud-head"><b id="xmas-title">聖誕活動</b><button type="button" class="cloud-x" data-act="close" aria-label="關閉">✕</button></div>' +
+    '<div class="xm-body"></div></div>';
+  document.body.appendChild(box);
+  box.addEventListener('click', function (e) {
+    const b = e.target.closest('[data-act]');
+    if (b) xmasAction(b.getAttribute('data-act'), b.getAttribute('data-id'));
+    else if (e.target === box && !xmas.run) xmasHidePanel();
+  });
+  window.addEventListener('keydown', function (e) {
+    if (!xmas.open) return;
+    e.stopImmediatePropagation();
+    if (e.code === 'Escape') xmasAction('close');
+  }, true);
+}
+
+function xmasOpenPanel() {
+  if (maint.locked || (!xmasActive() && !xmas.run)) return;
+  if (!xmas.open) closeAllPanels();
+  if (!document.getElementById('xmas-panel')) xmasBuildPanel();
+  xmas.open = true;
+  document.getElementById('xmas-panel').hidden = false;
+  if (!xmas.run || !xmas.result) xmas.view = 'home';
+  else xmas.view = 'result';
+  xmas.msg = '';
+  xmasRender();
+}
+
+function xmasShow(view) {
+  if (!document.getElementById('xmas-panel')) xmasBuildPanel();
+  if (!xmas.open) closeAllPanels();
+  xmas.open = true;
+  xmas.view = view;
+  document.getElementById('xmas-panel').hidden = false;
+  xmasRender();
+}
+
+function xmasHidePanel() {
+  xmas.open = false;
+  const box = document.getElementById('xmas-panel');
+  if (box) box.hidden = true;
+}
+
+function xmasLeftText() {
+  const left = XMAS_END - maintNow();
+  if (left <= 0) return '已經結束';
+  const d = Math.floor(left / 86400000), h = Math.floor(left % 86400000 / 3600000);
+  return '還剩 ' + (d ? d + ' 天 ' : '') + h + ' 小時';
+}
+
+function xmasAction(act, id) {
+  if (act === 'close' || act === 'home') {
+    xmasHidePanel();
+    xmasExit();
+  } else if (act === 'tab') {
+    xmas.tab = id;
+    xmas.msg = '';
+    xmas.view = 'home';
+    xmasRender();
+  } else if (act === 'go') xmasStart(+id);
+  else if (act === 'again') xmasStart(xmas.stage);
+  else if (act === 'next') xmasStart(xmas.stage + 1);
+  else if (act === 'back') { xmasExit(); xmas.view = 'home'; xmasRender(); }
+  else if (act === 'buy' || act === 'on' || act === 'off') xmasShopAction(act, id);
+}
+
+// 限定商城：用聖誕襪換、穿上、卸下（顏色直接穿在那個角色身上）
+function xmasShopAction(act, id) {
+  const kind = STYLE_HATS[id] ? 'hat' : STYLE_TRAILS[id] ? 'trail' : 'color';
+  const item = STYLE_HATS[id] || STYLE_TRAILS[id] || STYLE_COLORS[id];
+  if (!item || !item.limited) return;
+  if (act === 'buy') {
+    if (style.owned[id] || item.reward || !xmasActive()) return;
+    if (xmas.data.socks < item.socks) { xmas.msg = '聖誕襪不夠，還差 ' + (item.socks - xmas.data.socks) + ' 隻'; xmasRender(); return; }
+    xmas.data.socks -= item.socks;
+    xmasSave();
+    style.owned[id] = 1;
+    ach.s.buys = (ach.s.buys | 0) + 1;
+    achSave();
+    playTicketSound();
+    haptic('success');
+    xmas.msg = '換好了：' + item.name + '，已經換上！之後在「商店」→「造型」也能換。';
+    act = 'on';
+  }
+  if (act === 'on' && style.owned[id]) {
+    if (kind === 'hat') style.hat = id;
+    else if (kind === 'trail') style.trail = id;
+    else style.colors[item.char] = id;
+  } else if (act === 'off') {
+    if (kind === 'hat') style.hat = '';
+    else if (kind === 'trail') style.trail = '';
+    else delete style.colors[item.char];
+  }
+  style.palCache = {};
+  styleSave();
+  achCheck(false);
+  xmasRender();
+}
+
+function xmasShopCard(s) {
+  const kind = s[0], id = s[1], item = kind === 'hat' ? STYLE_HATS[id] : kind === 'trail' ? STYLE_TRAILS[id] : STYLE_COLORS[id];
+  const ch = kind === 'color' ? CHARACTERS.find(function (c) { return c.id === item.char; }) || character : character;
+  const img = kind === 'trail'
+    ? '<div class="style-swatch" aria-hidden="true">' + item.swatch.map(function (c) { return '<i style="background:' + c + '"></i>'; }).join('') + '</div>'
+    : '<img alt="" src="' + styleImage(ch, kind === 'color' ? id : style.colors[ch.id] || '', kind === 'hat' ? id : '', 3) + '">';
+  const owned = !!style.owned[id];
+  const on = kind === 'hat' ? style.hat === id : kind === 'trail' ? style.trail === id : style.colors[item.char] === id;
+  let price, btn;
+  if (item.reward) {
+    price = '<span class="xm-tag">限定獎勵</span>';
+    btn = owned ? (on ? '<button type="button" class="cloud-btn sub" data-act="off" data-id="' + id + '">卸下</button>'
+                      : '<button type="button" class="cloud-btn main" data-act="on" data-id="' + id + '">穿上</button>')
+                : '<button type="button" class="cloud-btn sub" disabled>' + XMAS_REWARD_TEXT[item.reward] + '</button>';
+  } else if (owned) {
+    price = '已擁有';
+    btn = on ? '<button type="button" class="cloud-btn sub" data-act="off" data-id="' + id + '">卸下</button>'
+             : '<button type="button" class="cloud-btn main" data-act="on" data-id="' + id + '">穿上</button>';
+  } else {
+    price = '聖誕襪 ' + item.socks + ' 隻';
+    btn = '<button type="button" class="cloud-btn main" data-act="buy" data-id="' + id + '"' + (xmas.data.socks >= item.socks ? '' : ' disabled') + '>換</button>';
+  }
+  const who = kind === 'color' ? '（' + cloudEsc(ch.name) + '）' : '';
+  return '<div class="style-item' + (on ? ' on' : '') + '">' + img + '<div class="style-name">' + cloudEsc(item.name) + who + '</div>' +
+         '<div class="style-price">' + price + '</div>' + btn + '</div>';
+}
+
+function xmasRender() {
+  const box = document.getElementById('xmas-panel');
+  if (!box || box.hidden) return;
+  const d = xmas.data, body = box.querySelector('.xm-body');
+  const sockImg = xmasImg(XMAS_SOCK, XMAS_SOCK_PAL, 2);
+  const socks = '<div class="xm-socks"><img alt="" src="' + sockImg + '">聖誕襪 <span class="n">' + d.socks + '</span> 隻' +
+                '<small>今天還能從重複通關、場上撿到的拿 ' + xmasDayLeft() + ' 隻（每天 ' + XMAS_DAILY_CAP + ' 隻）</small></div>';
+  const msg = xmas.msg ? '<p class="cloud-msg" role="status">' + cloudEsc(xmas.msg) + '</p>' : '';
+  let h = '';
+  if (xmas.view === 'result' && xmas.result) {
+    const R = xmas.result, i = xmas.stage;
+    const next = i < XMAS_BOSS_STAGE && xmasUnlocked(i + 1) && R.win;
+    h = '<div class="xm-banner ' + (R.win ? 'win' : 'lose') + '">' + cloudEsc(R.title) + '</div>' +
+        '<p class="rank-sub" style="text-align:center">' + cloudEsc(R.sub) + '</p>' +
+        (R.lines.length ? '<ul class="xm-lines">' + R.lines.map(function (l) { return '<li>' + cloudEsc(l) + '</li>'; }).join('') + '</ul>' : '') + socks +
+        (xmasActive() && next ? '<button type="button" class="cloud-btn main" data-act="next">' + (i + 1 === XMAS_BOSS_STAGE ? '挑戰聖誕 Boss' : '下一關：' + cloudEsc(XMAS_LEVELS[i + 1].name)) + '</button>' : '') +
+        (xmasActive() ? '<button type="button" class="cloud-btn ' + (next ? 'sub' : 'main') + '" data-act="again">再挑戰一次</button>' : '') +
+        '<button type="button" class="cloud-btn sub" data-act="back">回活動頁</button>' +
+        '<button type="button" class="cloud-btn sub" data-act="home">回主畫面</button>';
+  } else {
+    h = '<div class="xm-hero"><img alt="" src="' + xmasImg(XMAS_TREE_ICON, XMAS_TREE_PAL, 4) + '"><div><b>雪夜禮物大作戰</b>' +
+        '<small>12/24（四）～ 1/3（日）・' + xmasLeftText() + '<br>撿聖誕襪、換限定服裝！活動結束後，沒用完的聖誕襪 1 隻換 ' + XMAS_SOCK_COINS + ' 金幣。</small></div></div>' + socks +
+        '<div class="rank-seg" role="group" aria-label="活動內容">' +
+        '<button type="button" data-act="tab" data-id="stages" aria-pressed="' + (xmas.tab === 'stages') + '">限定關卡</button>' +
+        '<button type="button" data-act="tab" data-id="shop" aria-pressed="' + (xmas.tab === 'shop') + '">限定商城</button></div>' + msg;
+    if (xmas.tab === 'shop') {
+      h += '<div class="style-grid">' + XMAS_SHOP.map(xmasShopCard).join('') + '</div>' +
+           '<p class="cloud-fine">買了永久擁有，活動結束後也能穿（到「商店」→「造型」換）。限定獎勵買不到，要靠挑戰拿。</p>';
+    } else {
+      h += '<div class="xm-list">';
+      XMAS_LEVELS.forEach(function (L, i) {
+        const open = xmasUnlocked(i), stars = (d.cleared[i] ? '★' : '☆') + (d.mission[i] ? '★' : '☆');
+        const reward = d.cleared[i] ? '再通關：聖誕襪 +' + XMAS_REPLAY : '第一次通關：聖誕襪 +' + L.reward.clear;
+        h += '<div class="xm-row' + (open ? '' : ' locked') + '"><span class="xm-no">' + (i + 1) + '</span><div><span class="xm-name">' + cloudEsc(L.name) +
+             '</span><span class="xm-stars" aria-label="通關、任務">' + stars + '</span><div class="xm-sub">任務：' + xmasMissionText(L.mission) +
+             (d.mission[i] ? '' : '（+' + L.reward.mission + ' 隻）') + '<br>' + reward + '</div></div>' +
+             (open ? '<button type="button" class="cloud-btn main" data-act="go" data-id="' + i + '">出發</button>'
+                   : '<button type="button" class="cloud-btn sub" disabled>先通過第 ' + i + ' 關</button>') + '</div>';
+      });
+      const bo = xmasUnlocked(XMAS_BOSS_STAGE);
+      h += '<div class="xm-row boss' + (bo ? '' : ' locked') + '"><span class="xm-no">★</span><div><span class="xm-name">聖誕 Boss：' + XMAS_BOSS.name +
+           '</span><span class="xm-stars">' + (d.boss ? '★' : '☆') + '</span><div class="xm-sub">打 ' + XMAS_BOSS.hp + ' 下・不用入場券<br>' +
+           (d.boss ? '再打倒：聖誕襪 +' + XMAS_BOSS_REPLAY : '第一次打倒：聖誕襪 +' + XMAS_BOSS_FIRST + '＋限定「冰晶王冠」') + '</div></div>' +
+           (bo ? '<button type="button" class="cloud-btn main" data-act="go" data-id="' + XMAS_BOSS_STAGE + '">挑戰</button>'
+               : '<button type="button" class="cloud-btn sub" disabled>5 關都通過才開放</button>') + '</div></div>' +
+           '<p class="cloud-fine">5 關的任務全部完成，還能拿到限定拖尾「金色鈴鐺」。活動期間跑無盡模式，偶爾也會出現聖誕襪（要跳起來拿）。</p>';
+    }
+  }
+  body.innerHTML = h;
+}
+
 /* ------------------------------ 雲端存檔（綁定 Google 帳號） ------------------------------ */
 // 綁定 Google 帳號後，進度會自動備份到 Firebase 的雲端資料庫，換裝置用同一個 Google 帳號登入就能接著玩。
 // 網頁版用 Firebase 的網頁登入（Google 彈出視窗）；iPhone App 裡 Google 不允許在內嵌網頁登入，
@@ -12803,8 +13668,8 @@ const CLOUD_CONFIG = {
 };
 const CLOUD_SDK = 'https://www.gstatic.com/firebasejs/10.14.1/'; // Firebase 網頁登入的程式（只在要用時才下載）
 const CLOUD_DOC_URL = 'https://firestore.googleapis.com/v1/projects/pixel-cat-run/databases/(default)/documents/players/';
-const CLOUD_KEYS = [COINS_STORAGE_KEY, ITEMS_STORAGE_KEY, LEVEL_STORAGE_KEY, TICKETS_STORAGE_KEY, STORAGE_KEY, INTRO_STORAGE_KEY, RANK_BEST_KEY, ACH_STORAGE_KEY, STYLE_STORAGE_KEY, SECRET_STORAGE_KEY];
-const CLOUD_WIPE_KEYS = [COINS_STORAGE_KEY, ITEMS_STORAGE_KEY, LEVEL_STORAGE_KEY, TICKETS_STORAGE_KEY, STORAGE_KEY, RANK_BEST_KEY, ACH_STORAGE_KEY, STYLE_STORAGE_KEY, SECRET_STORAGE_KEY]; // 登出時從這台裝置清掉的
+const CLOUD_KEYS = [COINS_STORAGE_KEY, ITEMS_STORAGE_KEY, LEVEL_STORAGE_KEY, TICKETS_STORAGE_KEY, STORAGE_KEY, INTRO_STORAGE_KEY, RANK_BEST_KEY, ACH_STORAGE_KEY, STYLE_STORAGE_KEY, SECRET_STORAGE_KEY, XMAS_STORAGE_KEY];
+const CLOUD_WIPE_KEYS = [COINS_STORAGE_KEY, ITEMS_STORAGE_KEY, LEVEL_STORAGE_KEY, TICKETS_STORAGE_KEY, STORAGE_KEY, RANK_BEST_KEY, ACH_STORAGE_KEY, STYLE_STORAGE_KEY, SECRET_STORAGE_KEY, XMAS_STORAGE_KEY]; // 登出時從這台裝置清掉的
 const CLOUD_META_KEY = 'pixelRunnerCloud';    // 這台裝置綁定的帳號、上次同步的版本與指紋
 const CLOUD_ASK_KEY = 'pixelRunnerCloudAsk';  // 綁定提醒看過了沒（只自動跳出一次）
 const CLOUD_PUSH_GAP = 8000;                  // 進度有變動時，最快幾毫秒上傳一次
@@ -12998,6 +13863,7 @@ function cloudApplyToGame() {
   loadWallet();
   loadProgress();
   loadTickets();
+  xmasLoad();
   resetToIdle();
   if (mode !== 'endless') setStageTheme();
   ticketNote = { text: '已經和雲端的進度同步好了！', until: performance.now() + 4000 };
@@ -13064,7 +13930,7 @@ function cloudTick() {
   rankTick(); // 排行榜：有還沒送出去的紀錄就送
   if (cloud.user && !cloud.busy && performance.now() - cloud.lastTry > CLOUD_PUSH_GAP &&
       cloudHash(cloudSnapshot()) !== cloudMeta().snap) cloudSync('auto');
-  if (!cloud.open && !cloud.user && !cloudMeta().uid && !cloudAsked() && !anyPanelOpen() && !guide) openCloudPanel(true);
+  if (!cloud.open && !cloud.user && !cloudMeta().uid && !cloudAsked() && !anyPanelOpen() && !guide && !pvp.run && !xmas.run) openCloudPanel(true);
 }
 
 // 啟動時：建好畫面；綁定過就在背景登入、同步
@@ -13600,6 +14466,17 @@ function mergeSaveData(data) {
     const Y = y1 || {};
     put(STYLE_STORAGE_KEY, JSON.stringify({ owned: Object.assign({}, y2.owned || {}, Y.owned || {}), hat: Y.hat || y2.hat || '', trail: Y.trail || y2.trail || '',
                                             colors: Object.assign({}, y2.colors || {}, Y.colors || {}) }));
+  }
+  // 聖誕活動：聖誕襪取多的（已經換成金幣了就是 0）、通過的關卡和任務兩邊合併
+  const x1 = parse(get(XMAS_STORAGE_KEY)), x2 = parse(raw(XMAS_STORAGE_KEY));
+  if (x2) {
+    const X = x1 || {}, conv = !!(X.converted || x2.converted), d1 = X.day || '', d2 = x2.day || '';
+    const both = function (k) { return XMAS_LEVELS.map(function (L, i) { return !!((X[k] && X[k][i]) || (x2[k] && x2[k][i])); }); };
+    put(XMAS_STORAGE_KEY, JSON.stringify({
+      socks: conv ? 0 : Math.max(X.socks | 0, x2.socks | 0), cleared: both('cleared'), mission: both('mission'),
+      boss: !!(X.boss || x2.boss), bossWins: Math.max(X.bossWins | 0, x2.bossWins | 0),
+      day: d1 >= d2 ? d1 : d2, dayGot: d1 === d2 ? Math.max(X.dayGot | 0, x2.dayGot | 0) : d1 > d2 ? X.dayGot | 0 : x2.dayGot | 0,
+      converted: conv, bells: !!(X.bells || x2.bells) }));
   }
   return true;
 }
@@ -14211,6 +15088,7 @@ function init() {
   hiScore = rankLoadBest().score | 0; // 最佳紀錄：上次玩到的
   achLoad(); // 成就
   styleLoad(); // 造型
+  xmasLoad(); // 聖誕活動（要在讀完金幣之後：活動結束了就把聖誕襪換成金幣）
   if (imported) ticketNote = { text: '已經把舊網站的進度搬過來了！', until: performance.now() + 8000 };
   // 關卡模式、Boss 戰用指定的背景；無盡模式開啟時隨機挑一個
   if (mode === 'endless') {
